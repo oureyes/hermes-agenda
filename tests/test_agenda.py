@@ -39,7 +39,7 @@ class Store(unittest.TestCase):
         return out[7:11]
 
     def items(self):
-        return json.loads((self.dir / "open.json").read_text())
+        return json.loads((self.dir / "open.json").read_text())["items"]
 
 
 class StoreSafety(Store):
@@ -115,6 +115,54 @@ class StoreSafety(Store):
     def legacy(self, iid, text, created):
         return {"id": iid, "text": text, "owner": "me", "created": created, "when": created, "context": "c",
                 "history": [[created, "added", ""]]}
+
+    def test_legacy_store_loads_and_migrates_to_v2_envelope(self):
+        t = datetime.now(timezone.utc).isoformat(timespec="minutes")
+        item = self.legacy("abcd", "legacy task", t)
+        self.dir.mkdir(parents=True)
+        (self.dir / "open.json").write_text(json.dumps([item]))
+
+        self.assertIn("legacy task", self.core.handle({"action": "list"}))
+        self.assertEqual(json.loads((self.dir / "open.json").read_text()), {"version": 2, "items": [item]})
+
+    def test_legacy_migration_creates_exact_recoverable_backup(self):
+        t = datetime.now(timezone.utc).isoformat(timespec="minutes")
+        item = self.legacy("abcd", "legacy task", t)
+        raw = json.dumps([item], ensure_ascii=False).encode()
+        self.dir.mkdir(parents=True)
+        (self.dir / "open.json").write_bytes(raw)
+
+        self.core.handle({"action": "list"})
+        backups = list(self.dir.glob("open.json.legacy-*.bak"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), raw)
+        self.assertEqual(json.loads((self.dir / "open.json").read_text())["version"], 2)
+
+    def test_legacy_backup_is_complete_before_migration_rewrite(self):
+        t = datetime.now(timezone.utc).isoformat(timespec="minutes")
+        raw = json.dumps([self.legacy("abcd", "legacy task", t)]).encode()
+        self.dir.mkdir(parents=True)
+        (self.dir / "open.json").write_bytes(raw)
+
+        def fail_save(items):
+            backups = list(self.dir.glob("open.json.legacy-*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), raw)
+            raise OSError(28, "No space left on device")
+
+        with mock.patch.object(self.core, "_save", side_effect=fail_save):
+            self.assertTrue(self.core.handle({"action": "list"}).startswith("error:"))
+        self.assertEqual((self.dir / "open.json").read_bytes(), raw)
+
+    def test_unknown_future_schema_is_rejected_without_overwriting_data(self):
+        self.dir.mkdir(parents=True)
+        raw = b'{"version": 3, "items": []}'
+        (self.dir / "open.json").write_bytes(raw)
+
+        self.assertIn("unsupported schema version 3", self.core.handle({"action": "list"}))
+        self.assertTrue(self.core.handle({"action": "add", "text": "new", "when": "+1h", "context": "c"}).startswith("error:"))
+        self.assertEqual((self.dir / "open.json").read_bytes(), raw)
+        self.assertEqual(list(self.dir.glob("open.json.legacy-*.bak")), [])
 
     def test_legacy_item_with_a_reused_id_is_still_archived(self):
         t = datetime.now(timezone.utc).isoformat(timespec="minutes")

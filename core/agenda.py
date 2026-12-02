@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 from zoneinfo import ZoneInfo
 
+OPEN_VERSION = 2
 SOFT_CAP = 15
 TEXT_MAX, CONTEXT_MAX = 120, 300  # chars per item; enforced on add/edit
 DETAIL_HOURS = 48  # `agenda list`: items due this soon show their context line
@@ -32,7 +33,7 @@ class NoAlarms:
 
 
 class StoreError(Exception):
-    """The store exists but can't be read as a list of items. Nothing is written over it."""
+    """The store exists but isn't a supported, readable item store. Nothing is written over it."""
 
 
 class StoreBusy(Exception):
@@ -335,22 +336,61 @@ def _counts(items, keep):
     return ", ".join(f"{k} {n}" for k, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
+def _backup_legacy(f, raw):
+    """Keep the exact legacy bytes in a new backup before replacing open.json."""
+    for _ in range(10):
+        backup = f.with_name(f"{f.name}.legacy-{time.time_ns()}-{secrets.token_hex(4)}.bak")
+        created = False
+        try:
+            with backup.open("xb") as out:
+                created = True
+                out.write(raw)
+                out.flush()
+                os.fsync(out.fileno())
+            return backup
+        except FileExistsError:
+            continue
+        except Exception:
+            if created:
+                with contextlib.suppress(OSError):
+                    backup.unlink()
+            raise
+    raise OSError("could not find a unique name for the legacy backup")
+
+
 def _load():
-    """Open items. A missing store is empty; an unreadable one is an error, so nothing overwrites it."""
+    """Open items. Migrate a legacy list only after backing up its exact bytes; reject unknown formats."""
     f = _open_f()
     try:
         raw = f.read_bytes()
     except FileNotFoundError:
         return []
     try:
-        items = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"))
     except ValueError as e:  # includes UnicodeDecodeError
         raise StoreError(f"{f} is not valid JSON ({e}); fix or move it, nothing was changed")
-    if not isinstance(items, list):
-        raise StoreError(f"{f} is not a list of items; fix or move it, nothing was changed")
+
+    legacy = isinstance(data, list)
+    if legacy:
+        items = data
+    elif isinstance(data, dict) and type(data.get("version")) is int:
+        version = data["version"]
+        if version != OPEN_VERSION:
+            raise StoreError(f"{f} uses unsupported schema version {version}; this version supports {OPEN_VERSION}; nothing was changed")
+        if set(data) != {"version", "items"}:
+            raise StoreError(f"{f} has an unexpected version {OPEN_VERSION} envelope; fix or move it, nothing was changed")
+        items = data.get("items")
+        if not isinstance(items, list):
+            raise StoreError(f"{f} has a malformed version {OPEN_VERSION} envelope; fix or move it, nothing was changed")
+    else:
+        raise StoreError(f"{f} is neither a legacy item list nor a versioned envelope; fix or move it, nothing was changed")
+
     for i in items:
         if not _valid(i):
             raise StoreError(f"{f} has a malformed item ({json.dumps(i)[:80]}); fix or move it, nothing was changed")
+    if legacy:
+        _backup_legacy(f, raw)
+        _save(items)
     return items
 
 
@@ -377,7 +417,8 @@ def _save(items):
     f = _open_f()
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=1, ensure_ascii=False))
+    envelope = {"version": OPEN_VERSION, "items": items}
+    tmp.write_text(json.dumps(envelope, indent=1, ensure_ascii=False))
     os.replace(tmp, f)
 
 
@@ -700,8 +741,9 @@ def due_now(session_id=None, first_turn=False, scope=PERSONAL):
     "unchanged" reminder and fresh is False; when a list it saw has emptied, text says so once.
     Without one: the full list whenever something is due, always fresh."""
     try:
-        store = [i for i in _load() if not i.get("status")]  # closed items waiting for the archive don't count
-    except (StoreError, OSError):
+        with _lock(write=False, timeout=3):
+            store = [i for i in _load() if not i.get("status")]  # closed items waiting for the archive don't count
+    except (StoreError, StoreBusy, OSError):
         return None, False
     at = _now()
     items = [i for i in store if _in(i, scope)]
