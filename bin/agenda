@@ -16,9 +16,21 @@
   agenda reopen <id> [state]      bring a closed item back, keeping its id and history
   agenda move <id> <to>           top | bottom | before:<id> | after:<id>; the order is stored
   agenda done <id> --note "outcome"
-  agenda --json <command>         the same command, result printed as {"ok", "action", "result"|"error"}
+  agenda --json <command>         the same command, result printed as {"ok", "action", "result"|"error"};
+                                  a successful write also carries the committed "item" (with its new rev)
+  agenda items | records | counts | info
+                                  structured JSON reads for clients such as the TUI (always JSON):
+                                  items [--project P] [--view all|today|inbox|upcoming|backlog|waiting|overdue]
+                                        [--state S] [--priority P1|P2|P3|none] [--tag T] [--query Q]
+                                        [--sort priority|due|scheduled|created|updated|title] [--desc]
+                                  records [--project P] [--query Q] [--status done|dropped]
+                                  counts [--project P]      info (version, schema, store, storage, stamp)
+  agenda tui [--compact] [--capture] [--view VIEW] [--project P]
+                                  the standalone Textual TUI (optional dependency: pip install textual)
 
-Exit codes: 0 success, 1 a tool error (the result says why), 2 bad usage.
+Exit codes: 0 success, 1 a tool error (the result says why), 2 bad usage, 3 the TUI's optional
+dependencies are missing. Writes may pass --rev N (the item's revision from a structured read);
+if the item changed since, the write is refused as a conflict and nothing is modified.
 
 Store: $AGENDA_DIR, else $HERMES_HOME/agenda, else ~/.hermes/agenda (shared with Hermes on this machine).
 Project: items belong to the git repo (or folder) an agent works in, and each project sees only its
@@ -88,7 +100,7 @@ def _schema(state=None):
     return core.schema(coding=True, here=here)
 
 
-VERSION = "1.2.0"
+VERSION = core.VERSION
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # MCP revisions this server speaks
 
 
@@ -215,11 +227,15 @@ def _usage(msg, as_json=False):
     sys.exit(2)
 
 
-def _result(text, action, as_json):
-    """Print a tool result: plain text, or structured JSON with the machine-readable error flag."""
+def _result(text, action, as_json, item=None):
+    """Print a tool result: plain text, or structured JSON with the machine-readable error flag.
+    A successful write's JSON also carries the committed item, so clients get its new rev at once."""
     ok = not core.is_error(text)
     if as_json:
-        print(json.dumps({"ok": ok, "action": action, "result" if ok else "error": text}, ensure_ascii=False))
+        out = {"ok": ok, "action": action, "result" if ok else "error": text}
+        if ok and item is not None:
+            out["item"] = item
+        print(json.dumps(out, ensure_ascii=False))
     else:
         print(text)
     return 0 if ok else 1
@@ -247,7 +263,8 @@ def cli(argv, as_json=False):
             if key is None or key in args:
                 _usage(f"unexpected argument {a!r}", as_json)
             args[key] = a
-    return _result(core.handle(args, scope=_scope()), action, as_json)
+    text, item = core.handle_full(args, scope=_scope())
+    return _result(text, action, as_json, item)
 
 
 def call(raw, as_json=False):
@@ -256,7 +273,77 @@ def call(raw, as_json=False):
     except ValueError as e:
         return _result(f"error: arguments are not JSON ({e})", "call", as_json)
     action = args.get("action") if isinstance(args, dict) else None
-    return _result(core.handle(args, scope=_scope()), action or "call", as_json)
+    text, item = core.handle_full(args, scope=_scope())
+    return _result(text, action or "call", as_json, item)
+
+
+STRUCTURED_OPTIONS = {
+    "items": {"project", "view", "state", "priority", "tag", "query", "sort", "desc"},
+    "records": {"project", "query", "status"},
+    "counts": {"project"},
+    "info": set(),
+}
+
+
+def structured(name, rest):
+    """Machine-readable reads for clients such as the TUI: always a JSON envelope, with or without
+    --json. {"ok": true, "action", "items"|"records"|"counts"|...} or {"ok": false, "error"}."""
+    opts, args = STRUCTURED_OPTIONS[name], {}
+    while rest:
+        a = rest.pop(0)
+        if not a.startswith("--"):
+            _usage(f"unexpected argument {a!r} ({name} takes --options only)", True)
+        key = a[2:].replace("-", "_")
+        if key not in opts:
+            _usage(f"unknown option {a}", True)
+        if key == "desc":
+            args["desc"] = True
+            continue
+        if not rest or rest[0].startswith("--"):
+            _usage(f"{a} needs a value", True)
+        args[key] = rest.pop(0)
+    try:
+        if name == "info":
+            data = core.info()
+        elif name == "items":
+            data = {"items": core.items(scope=_scope(), **args)}
+        elif name == "records":
+            data = {"records": core.records(scope=_scope(), **args)}
+        else:
+            data = {"counts": core.counts(scope=_scope(), **args)}
+    except (ValueError, core.StoreError, core.StoreBusy) as e:
+        print(json.dumps({"ok": False, "action": name, "error": f"error: {e}"}, ensure_ascii=False))
+        return 1
+    except OSError as e:
+        print(json.dumps({"ok": False, "action": name,
+                          "error": f"error: can't use the agenda store: {e.strerror or e}"}, ensure_ascii=False))
+        return 1
+    print(json.dumps({"ok": True, "action": name, **data}, ensure_ascii=False))
+    return 0
+
+
+def _tui(argv):
+    """agenda tui: the standalone Textual interface. Textual is an optional dependency: the plugin
+    and every other command run without it. Argument parsing stays stdlib-only so usage errors are
+    reported even when Textual is missing."""
+    sys.path.insert(0, str(ROOT))
+    from tui import entry
+    opts, err = entry.parse(argv)
+    if err:
+        _usage(err)
+    if opts is None:  # --help
+        print(entry.USAGE.strip())
+        return 0
+    try:
+        from tui.app import main
+    except ImportError as e:
+        if (e.name or "").split(".")[0] == "tui":
+            raise  # a broken TUI installation is a bug, not a missing optional dependency
+        print(f"agenda: the TUI needs the optional 'textual' package (Python 3.9+): {e}\n"
+              f"Install it into the Python that runs agenda:  python3 -m pip install textual\n"
+              f"Then run:  agenda tui", file=sys.stderr)
+        return 3
+    return main(opts, cli_path=Path(__file__).resolve())
 
 
 if __name__ == "__main__":
@@ -272,6 +359,10 @@ if __name__ == "__main__":
         print(json.dumps(_schema()))
     elif cmd[0] == "call":
         sys.exit(call(cmd[1] if len(cmd) > 1 else sys.stdin.read(), as_json))
+    elif cmd[0] in STRUCTURED_OPTIONS:
+        sys.exit(structured(cmd[0], cmd[1:]))
+    elif cmd[0] == "tui":
+        sys.exit(_tui(cmd[1:]))
     elif cmd[0] == "hook":
         rest, cwd = cmd[2:], None
         if "--cwd" in rest:

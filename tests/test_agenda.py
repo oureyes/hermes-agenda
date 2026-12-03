@@ -1079,7 +1079,10 @@ class PersonalTaskManagement(Store):
         self.assertEqual(r.returncode, 0)
         self.assertTrue(json.loads(r.stdout)["ok"])
         r = self.run_bin("--json", "reopen", iid)
-        self.assertEqual(json.loads(r.stdout), {"ok": True, "action": "reopen", "result": f"reopened [{iid}] as todo"})
+        body = json.loads(r.stdout)
+        self.assertEqual({k: body[k] for k in ("ok", "action", "result")},
+                         {"ok": True, "action": "reopen", "result": f"reopened [{iid}] as todo"})
+        self.assertEqual(body["item"]["id"], iid)  # a successful write also carries the committed item
         self.assertEqual(self.item(iid)["state"], "todo")
 
     def test_cli_json_errors_and_exit_codes(self):

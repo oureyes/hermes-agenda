@@ -1,0 +1,25 @@
+PASS startup validation: core 1.3.0 schema 2 storage ok
+PASS seeded 7 open + 1 archived via CLI
+PASS overview renders (full 140x40)
+PASS all 10 views reachable via keyboard
+PASS detail modal opens
+PASS edit form opens with all fields
+PASS create via form persisted through CLI
+PASS filters apply (P1)
+PASS clear-all filters
+PASS search narrows list
+PASS help screen
+PASS settings screen
+PASS Alt+Down rank move issued (persisted via core move)
+PASS complete via x
+PASS concurrent-edit conflict dialog shown
+PASS user input preserved on conflict
+PASS medium layout (100x30): detail hidden
+PASS compact layout (60x20): tab nav, no sidebar
+PASS compact mode is fully writable
+PASS resize preserves open form data
+PASS live refresh: external CLI add appeared (8->9)
+PASS capture mode: project prefilled, focus on title
+PASS capture saved and exited 0
+PASS capture cancel exits 0 without writing
+PASS JSON storage v2 envelope preserved after all TUI operations

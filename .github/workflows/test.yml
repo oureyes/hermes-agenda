@@ -16,4 +16,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -v tests
+      - name: Install the optional TUI dependency
+        run: python -m pip install textual
+      - name: Run the full suite (core, CLI contract, TUI, integration)
+        run: python -m unittest discover -v -s tests -t .
+  stdlib-only:
+    # The Hermes plugin and the CLI must run without the optional TUI dependency:
+    # here textual is absent, so the Textual UI tests skip and everything else passes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run the suite without textual installed
+        run: python -m unittest discover -v -s tests -t .
