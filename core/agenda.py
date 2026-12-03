@@ -15,6 +15,7 @@ from typing import NamedTuple, Optional
 from zoneinfo import ZoneInfo
 
 OPEN_VERSION = 2
+VERSION = "1.3.0"  # core + CLI release version; the TUI checks it at startup
 SOFT_CAP = 15
 TEXT_MAX, CONTEXT_MAX = 120, 300  # chars per item; enforced on add/edit
 DESCRIPTION_MAX = 2000  # chars for the longer description field
@@ -61,6 +62,8 @@ class _Call:
 
 # A ContextVar, so concurrent calls in one process (threads, several profile stores) each have their own.
 _call = contextvars.ContextVar("agenda_call", default=None)
+# The item affected by the current write call, for handle_full()'s structured result.
+_item_out = contextvars.ContextVar("agenda_item_out", default=None)
 RETRY_MAX = 10  # attempts for a queued alarm cancel before giving up and saying so
 
 
@@ -350,6 +353,12 @@ def _rank(i):
     return r if isinstance(r, int) and not isinstance(r, bool) else 0
 
 
+def _rev(i):
+    """The item's revision: bumped on every stored mutation. Items from before revisions read 0."""
+    r = i.get("rev")
+    return r if isinstance(r, int) and not isinstance(r, bool) and r >= 0 else 0
+
+
 def _order(i):
     """The deterministic order inside one due time: priority, then the stored rank, then creation.
     Items from before ranks existed all read as rank 0, so their order stays the old one."""
@@ -478,8 +487,11 @@ def _valid(i):
         v = i.get(k)
         if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
             return False
+    v = i.get("rev")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
+        return False
     try:
-        for k in ("created", "when", "snooze_until", "due", "scheduled", "review"):
+        for k in ("created", "when", "snooze_until", "due", "scheduled", "review", "updated"):
             if k == "created" or i.get(k) is not None:
                 if datetime.fromisoformat(i[k]).tzinfo is None:
                     return False
@@ -854,7 +866,15 @@ def due_now(session_id=None, first_turn=False, scope=PERSONAL):
     return (body or CLEARED), True
 
 
+def _touch(it):
+    """Every stored mutation bumps the item's revision and stamps its last-modified time, so a
+    concurrent writer can be detected (rev guard) and clients can sort by last change."""
+    it["rev"] = _rev(it) + 1
+    it["updated"] = _now().isoformat(timespec="minutes")
+
+
 def _log(it, action, detail=""):
+    _touch(it)
     it.setdefault("history", []).append([_now().isoformat(timespec="minutes"), action, detail])
 
 
@@ -934,6 +954,13 @@ def _clean(args):
         raise ValueError("`priority` must be P1, P2 or P3; none clears it")
     if out.get("view") and out["view"] != "backlog":
         raise ValueError("`view` must be backlog")
+    if "rev" in out:
+        try:
+            out["rev"] = int(out["rev"])
+        except ValueError:
+            raise ValueError("`rev` must be a whole number: the item's revision from a structured read")
+        if out["rev"] < 0:
+            raise ValueError("`rev` must be a whole number: the item's revision from a structured read")
     return out
 
 
@@ -1068,31 +1095,40 @@ def _handle(args, scope):
                 wid, note = _set_alarm(it, remind, "reminder", prev)
             after = _commit(store, wid)
             where = f" to {view.name}" if view.kind == "project" else " (personal)"
-            return f"added [{it['id']}]{where}" + (f", wake {_short(wid)}" if wid else "") + joined(pre, note, after)
+            return _out(it, f"added [{it['id']}]{where}" + (f", wake {_short(wid)}" if wid else "") + joined(pre, note, after))
         if a in ("done", "drop"):
             it = find(args.get("id"))
             if not it:
                 return f"no open item {args.get('id')!r}"
+            conflict = _guard(it, args)
+            if conflict:
+                return conflict
             status = "done" if a == "done" else "dropped"
             it.update(status=status, state="done" if a == "done" else "cancelled",
                       closed=now.isoformat(timespec="minutes"), note=args.get("note", ""))
             _log(it, status, args.get("note", ""))
             _retire(it)
-            return f"{a} [{it['id']}] archived" + joined(pre, _commit(store))
+            return _out(it, f"{a} [{it['id']}] archived" + joined(pre, _commit(store)))
         if a == "snooze":
             it = find(args.get("id"))
             if not it:
                 return f"no open item {args.get('id')!r}"
+            conflict = _guard(it, args)
+            if conflict:
+                return conflict
             t = _parse_when(args.get("until") or "+2h")
             it["snooze_until"] = t.isoformat(timespec="minutes")
             _log(it, "snoozed", f"until {_fmt(it['snooze_until'])}")
             if not args.get("keep_wake"):
                 _retire(it)
-            return f"snoozed [{it['id']}] until {_fmt(it['snooze_until'])}" + joined(pre, _commit(store))
+            return _out(it, f"snoozed [{it['id']}] until {_fmt(it['snooze_until'])}" + joined(pre, _commit(store)))
         if a == "edit":
             it = find(args.get("id"))
             if not it:
                 return f"no open item {args.get('id')!r}"
+            conflict = _guard(it, args)
+            if conflict:
+                return conflict
             for k in ("text", "owner", "context", "description"):
                 if args.get(k) == CLEAR and k in ("context", "description"):
                     it.pop(k, None)
@@ -1126,11 +1162,14 @@ def _handle(args, scope):
                 prev = _plan_alarm(it, remind)
                 _save(store)  # the edit and its planned reminder are on disk before the alarm exists
                 wid, note = _set_alarm(it, remind, "reminder", prev)
-            return f"edited [{it['id']}]" + joined(pre, note, _commit(store, wid))
+            return _out(it, f"edited [{it['id']}]" + joined(pre, note, _commit(store, wid)))
         if a == "state":
             it = find(args.get("id"))
             if not it:
                 return f"no open item {args.get('id')!r}"
+            conflict = _guard(it, args)
+            if conflict:
+                return conflict
             target = args.get("state")
             if not target:
                 return f"error: state needs the new `state`: {', '.join(STATES)}"
@@ -1139,11 +1178,11 @@ def _handle(args, scope):
                           note=args.get("note", ""))
                 _log(it, target, args.get("note", ""))
                 _retire(it)
-                return f"{target} [{it['id']}] archived" + joined(pre, _commit(store))
+                return _out(it, f"{target} [{it['id']}] archived" + joined(pre, _commit(store)))
             old = _state_of(it)
             it["state"] = target
             _log(it, "state", f"{old} -> {target}")
-            return f"[{it['id']}] {old} -> {target}" + joined(pre, _commit(store))
+            return _out(it, f"[{it['id']}] {old} -> {target}" + joined(pre, _commit(store)))
         if a == "reopen":
             rid = args.get("id")
             target = args.get("state") or "todo"
@@ -1156,15 +1195,21 @@ def _handle(args, scope):
             pending = next((x for x in hits if x.get("status")), None)
             if pending:  # closed but not archived yet: take the close back
                 it = pending
+                conflict = _guard(it, args)
+                if conflict:
+                    return conflict
                 was = it.pop("status")
                 it.pop("closed", None), it.pop("note", None)
                 it["state"] = target
                 _log(it, "reopened", f"was {was}")
-                return f"reopened [{rid}] as {target}" + joined(pre, _commit(store))
+                return _out(it, f"reopened [{rid}] as {target}" + joined(pre, _commit(store)))
             recs = [r for r in _records() if r.get("id") == rid and r.get("status")]
             if not recs:
                 return f"error: no closed item {rid!r} to reopen"
             r = recs[-1]
+            conflict = _guard(r, args)
+            if conflict:
+                return conflict
             it = {k: v for k, v in r.items()
                   if k not in ("status", "closed", "note", "wake_id", "stale_alarms",
                                "remind_at", "remind_token", "alarm_pending")}
@@ -1172,11 +1217,14 @@ def _handle(args, scope):
             it["state"] = target
             _log(it, "reopened", f"was {r.get('status')}")
             store.append(it)
-            return f"reopened [{rid}] as {target}" + joined(pre, _commit(store))
+            return _out(it, f"reopened [{rid}] as {target}" + joined(pre, _commit(store)))
         if a == "move":
             it = find(args.get("id"))
             if not it:
                 return f"no open item {args.get('id')!r}"
+            conflict = _guard(it, args)
+            if conflict:
+                return conflict
             to = (args.get("to") or "").strip().lower()
             order = sorted(items, key=lambda i: (_rank(i), i["created"]))
             rest = [i for i in order if i is not it]
@@ -1194,9 +1242,12 @@ def _handle(args, scope):
                 return "error: move needs `to`: top, bottom, before:<id> or after:<id>"
             rest.insert(pos, it)
             for n, x in enumerate(rest):  # the ranks are stored, so the order survives every reload
-                x["rank"] = n
+                if _rank(x) != n:
+                    x["rank"] = n
+                    if x is not it:
+                        _touch(x)  # a stored rank change is a modification: its revision moves too
             _log(it, "moved", to)
-            return f"moved [{it['id']}] to {to}" + joined(pre, _commit(store))
+            return _out(it, f"moved [{it['id']}] to {to}" + joined(pre, _commit(store)))
         if a == "search":
             q, out = (args.get("query") or "").lower(), []
             recs = list(_records())
@@ -1205,7 +1256,7 @@ def _handle(args, scope):
             for r in recs:
                 if asked and not _in(r, asked):
                     continue
-                if q in json.dumps(r, ensure_ascii=False).lower():
+                if _matches(r, q):
                     try:
                         hist = "; ".join(f"{_fmt(t)} {act}{' ' + d if d else ''}" for t, act, d in r.get("history", []))
                         where = f" ({_label(r)})" if r.get("project") else ""
@@ -1216,6 +1267,221 @@ def _handle(args, scope):
             return "\n".join(out[-20:]) or "no archived match"
     except (KeyError, ValueError, OverflowError) as e:
         return f"error: {e}"
+
+
+def _guard(it, args):
+    """Optimistic concurrency: a writer that read the item at revision N passes rev=N; if the stored
+    revision moved on, the write is refused and nothing changes. Without rev, behavior is unchanged."""
+    if args.get("rev") is not None and _rev(it) != args["rev"]:
+        return (f"error: conflict: [{it.get('id')}] was modified elsewhere (rev {_rev(it)}, "
+                f"expected {args['rev']}); reload it and retry")
+    return None
+
+
+def _out(it, text):
+    """Record the committed item for handle_full()'s structured result."""
+    _item_out.set(dict(it))
+    return text
+
+
+def handle_full(args, scope=None):
+    """handle() plus the committed item the call affected (a dict copy, with its new rev), or None
+    for reads and errors. The structured CLI uses this so clients need no second read after a write."""
+    token = _item_out.set(None)
+    try:
+        text = handle(args, scope)
+        return text, _item_out.get()
+    finally:
+        _item_out.reset(token)
+
+
+def _matches(i, q):
+    """The search action's matching: a case-insensitive substring of the record's JSON, so title,
+    description, project, tags, refs and history are all searchable."""
+    return q.lower() in json.dumps(i, ensure_ascii=False).lower()
+
+
+VIEWS = ("all", "today", "inbox", "upcoming", "backlog", "waiting", "overdue")
+SORTS = ("priority", "due", "scheduled", "created", "updated", "title")
+
+
+def _derive(i, now):
+    """Read-only flags computed by the core so clients never re-implement view semantics: today =
+    scheduled/due/review date is today (core timezone); upcoming = a scheduled or due instant in the
+    future; overdue = a due or when instant in the past (a past scheduled is NOT overdue)."""
+    tz = _tz()
+
+    def day(k):
+        v = i.get(k)
+        return datetime.fromisoformat(v).astimezone(tz).date() if v else None
+
+    def past(k):
+        return bool(i.get(k)) and datetime.fromisoformat(i[k]) < now
+
+    def future(k):
+        return bool(i.get(k)) and datetime.fromisoformat(i[k]) > now
+
+    today = now.date()
+    due_today, scheduled_today, review_today = day("due") == today, day("scheduled") == today, day("review") == today
+    due_future, scheduled_future = future("due"), future("scheduled")
+    return {"today": due_today or scheduled_today or review_today, "due_today": due_today,
+            "scheduled_today": scheduled_today, "review_today": review_today,
+            "overdue": past("due") or past("when"), "upcoming": due_future or scheduled_future,
+            "due_future": due_future, "scheduled_future": scheduled_future,
+            "backlog": _backlog(i),
+            "snoozed": bool(i.get("snooze_until")) and datetime.fromisoformat(i["snooze_until"]) > now}
+
+
+def _in_view(i, view, now, d=None):
+    if view == "all":
+        return True
+    if view in ("inbox", "waiting"):
+        return _state_of(i) == view
+    return (d or _derive(i, now))[view]
+
+
+def _sort_key(i, sort):
+    """Ascending sort keys; `desc` reverses. Absent times sort last (a far-future sentinel)."""
+    far = datetime.max.replace(tzinfo=_tz())
+
+    def t(k):
+        v = i.get(k) or (i.get("created") if k == "updated" else None)
+        return datetime.fromisoformat(v) if v else far
+
+    if sort in ("due", "scheduled", "created", "updated"):
+        return (t(sort),) + _order(i)
+    if sort == "title":
+        return (i["text"].casefold(), i["created"])
+    return _order(i)  # priority: the core's canonical order (priority, stored rank, created)
+
+
+def items(scope=None, view="all", project=None, state=None, priority=None, tag=None, query=None,
+          sort="priority", desc=False):
+    """Structured open items for clients (the TUI): each item's storage fields plus a read-only
+    `derived` flag dict. Filters combine; the order is the core's. Read-only: never creates the store."""
+    if view not in VIEWS:
+        raise ValueError(f"view must be one of {', '.join(VIEWS)}")
+    if sort not in SORTS:
+        raise ValueError(f"sort must be one of {', '.join(SORTS)}")
+    if state is not None and state not in STATES:
+        raise ValueError(f"state must be one of {', '.join(STATES)}")
+    if priority is not None and priority not in PRIORITIES + (CLEAR,):
+        raise ValueError("priority must be P1, P2, P3 or none")
+    with _lock(write=False, timeout=LOCK_WAIT):
+        store = _load()
+        now = _now()
+        live = [i for i in store if not i.get("status")]
+        asked = _resolve(project, live) if project else None
+        view_scope = asked or scope or PERSONAL
+        out = []
+        for i in live:
+            if not _in(i, view_scope):
+                continue
+            d = _derive(i, now)
+            if not _in_view(i, view, now, d):
+                continue
+            if state and _state_of(i) != state:
+                continue
+            if priority == CLEAR:
+                if i.get("priority") in PRIORITIES:
+                    continue
+            elif priority and i.get("priority") != priority:
+                continue
+            if tag and tag.casefold() not in [t.casefold() for t in i.get("tags", [])]:
+                continue
+            if query and not _matches(i, query):
+                continue
+            out.append({**i, "derived": d})
+        out.sort(key=lambda x: _sort_key(x, sort), reverse=bool(desc))
+        return out
+
+
+def records(scope=None, project=None, query=None, status=None):
+    """Structured archive records (closed items) in store order, including closes still pending
+    archival; the same matching and project resolution as the search action."""
+    if status is not None and status not in ("done", "dropped"):
+        raise ValueError("status must be done or dropped")
+    with _lock(write=False, timeout=LOCK_WAIT):
+        store = _load()
+        recs = list(_records())
+        seen = {r.get("uid") for r in recs if r.get("uid")}
+        recs += [i for i in store if i.get("status") and i.get("uid") not in seen]
+        asked = _resolve(project, recs) if project else None
+        view = asked or scope or PERSONAL
+        out = []
+        for r in recs:
+            if not _in(r, view):
+                continue
+            if status and r.get("status") != status:
+                continue
+            if query and not _matches(r, query):
+                continue
+            out.append(dict(r))
+        return out
+
+
+def counts(scope=None, project=None):
+    """Dashboard counters computed with the core's own view predicates: per-view totals, P1,
+    due-today, archive totals and a per-project breakdown (including the personal bucket)."""
+    with _lock(write=False, timeout=LOCK_WAIT):
+        store = _load()
+        now = _now()
+        live = [i for i in store if not i.get("status")]
+        asked = _resolve(project, live) if project else None
+        view = asked or scope or PERSONAL
+        pairs = [(i, _derive(i, now)) for i in live if _in(i, view)]
+        c = {v: sum(1 for i, d in pairs if _in_view(i, v, now, d)) for v in VIEWS}
+        c["p1"] = sum(1 for i, d in pairs if i.get("priority") == "P1")
+        c["due_today"] = sum(1 for i, d in pairs if d["due_today"])
+        recs = list(_records())
+        seen = {r.get("uid") for r in recs if r.get("uid")}
+        recs += [i for i in store if i.get("status") and i.get("uid") not in seen]
+        closed = [r for r in recs if _in(r, view)]
+        c["archived"] = len(closed)
+        c["done"] = sum(1 for r in closed if r.get("status") == "done")
+        c["cancelled"] = sum(1 for r in closed if r.get("status") == "dropped")
+        projects = {}
+
+        def bucket(key, name):
+            return projects.setdefault(key, {"key": key, "name": name, "open": 0, "p1": 0, "overdue": 0, "done": 0})
+
+        for i, d in pairs:
+            p = bucket(i.get("project") or "", _label(i))
+            p["open"] += 1
+            p["p1"] += 1 if i.get("priority") == "P1" else 0
+            p["overdue"] += 1 if d["overdue"] else 0
+        for r in closed:
+            p = bucket(r.get("project") or "", _label(r))
+            p["done"] += 1 if r.get("status") == "done" else 0
+        c["projects"] = sorted(projects.values(), key=lambda p: (p["key"] != "", p["name"].casefold()))
+        return c
+
+
+def _stamp():
+    """A cheap change fingerprint for pollers: stat of the store files, no content read."""
+    h = hashlib.sha1()
+    for f in (_open_f(), _archive_f()):
+        try:
+            st = f.stat()
+            h.update(f"{f.name}:{st.st_mtime_ns}:{st.st_size}".encode())
+        except OSError:
+            h.update(f"{f.name}:absent".encode())
+    return h.hexdigest()[:16]
+
+
+def info():
+    """Store metadata for client startup validation and change polling. Read-only: an absent store
+    is reported empty, never created; a corrupt or unsupported store raises StoreError, never repaired."""
+    out = {"version": VERSION, "schema": OPEN_VERSION, "store": str(_dir()), "stamp": _stamp()}
+    try:
+        with _lock(write=False, timeout=3):
+            store = _load()
+            out["open"] = sum(1 for i in store if not i.get("status"))
+            out["archived"] = sum(1 for _ in _records())
+            out["storage"] = "ok"
+    except StoreBusy:
+        out["storage"] = "busy"
+    return out
 
 
 UNKNOWN = Scope("unknown")  # a coding agent whose tool can't tell which project it's in
@@ -1278,6 +1544,7 @@ _SCHEMA = {
         "note": {"type": "string", "description": "done/drop/state done|cancelled: outcome, kept in the archive"},
         "to": {"type": "string", "description": "move: top, bottom, before:<id> or after:<id>; the order is stored"},
         "view": {"type": "string", "enum": ["backlog"], "description": "list: backlog shows the open items with no when/due/scheduled time"},
+        "rev": {"type": "string", "description": "optional concurrency guard for writes: the item's revision from a structured read; if it changed since, the write is refused as a conflict"},
         "query": {"type": "string", "description": "search: text to find in the archive"},
         "project": {"type": "string", "description": "which list: a working directory path, a project name, personal or all (list/search). On edit, moves the item"},
     }, "required": ["action"]},

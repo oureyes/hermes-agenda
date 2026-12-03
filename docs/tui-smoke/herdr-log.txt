@@ -1,0 +1,15 @@
+lab session: fm-lab-ha-prd-inc003-tu-77005-27679
+isolated store: /tmp/agenda-herdr-smoke.0kKzII/store
+PASS provisioned named isolated lab session
+workspace: {"id":"cli:workspace:create","result":{"root_pane":{"agent_status":"unknown","cwd":"/private/tmp/agenda-herdr-smoke.0kKzII","focused":true,"foreground_cwd":"/pr
+initial pane: w1:p1
+TUI pane: w1:p1
+{"ok": true, "action": "add", "result": "added [b341] (personal)", "item": {"id": "b341", "uid": "fc9c7f51ba9a30c2", "text": "Herdr pane smoke task", "owner": "me", "created": "2026-12-03T11:24+01:00", "state": "inbox", "rank": 0, "priority": "P1", "rev": 1, "updated": "2026-12-03T11:24+01:00", "history": [["2026-12-03T11:24+01:00", "added", "inbox"]]}}
+PASS seeded isolated store via CLI
+launched agenda tui --compact in the lab pane
+{"id":"cli:pane:wait-output","result":{"matched_line":" 📋 AGENDA                                                               Open: 1   Today: 0   Overdue: 0   Archived: 0","pane_id":"w1:p1","read":{"format":"text","pane_id":"w1:p1","revision":0,"source":"recent_unwrapped","tab_id":"w1:t1","text":" 📋 AGENDA                                                               Open: 1   Today: 0   Overdue: 0   Archived: 0\n Overview  Today  Inbox  Upcoming  All Tasks  Backlog  Waiting  Overdue  Projects  Archive\n╸━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n\n ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n             Open                       P1 tasks                       Today                       Due today\n ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁\n\n\n ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n           Overdue                       Waiting                       Inbox                        To plan\n ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n n New  e Edit  x Done  D Drop  p Priority  t State  s Schedule  a Project  R Reopen  / Search  f Filters  ▏^p palette","truncated":false,"workspace_id":"w1"},"revision":0,"type":"output_matched"}}
+PASS compact TUI renders in a manually-opened Herdr lab pane
+PASS seeded task visible in the Herdr pane
+PASS sent navigation key '5' to the pane
+PASS sent 'q' to quit the TUI in the pane
+HERDR SMOKE complete (teardown runs on EXIT)

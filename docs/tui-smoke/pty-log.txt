@@ -1,0 +1,9 @@
+PASS seeded 3 tasks via CLI into isolated temp store
+PASS standalone TUI renders in a real PTY (140x40), header AGENDA present
+PASS All Tasks view shows seeded tasks (keyboard '5')
+PASS Today view reachable (keyboard '2')
+PASS Help screen renders shortcut list ('?')
+PASS New-task form opens in standalone terminal ('n')
+PASS typed a title and saved with Ctrl+S
+PASS quit with 'q', clean exit code 0
+PASS PTY-created task persisted to the store via the CLI

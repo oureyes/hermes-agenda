@@ -2,6 +2,31 @@
 
 A [Hermes Agent](https://github.com/NousResearch/hermes-agent) plugin that gives your agent its own todo list.
 
+> **Fork publication source.** This repository (`oureyes/hermes-agenda`) is the sole publication
+> source for the Agenda TUI (INC-003) and later increments. Install and update the TUI from this fork
+> only — never from `zzzubair/hermes-agenda`. See [docs/tui.md](docs/tui.md).
+
+## Standalone TUI (INC-003)
+
+`agenda tui` is a standalone terminal UI for your personal tasks: consult, organize and manage them
+without an AI agent, a Hermes session or any LLM call. It works even when the Hermes gateway is
+stopped, and it shares the **same canonical core and store** as the plugin (every read/write goes
+through the CLI's structured JSON interface — the TUI never touches the storage files).
+
+```bash
+python3 -m pip install textual   # optional TUI dependency (the plugin runs without it)
+agenda tui                       # full dashboard
+agenda tui --compact             # compact panel for narrow terminals
+agenda tui --capture             # quick capture: one form, exits after saving
+agenda tui --view today --project codewiki
+```
+
+Views (Overview, Today, Inbox, Upcoming, All Tasks, Backlog, Waiting, Overdue, Projects, Archive),
+CRUD forms, priority and persisted ranking, scheduling, search and combinable filters, live refresh,
+concurrent-edit conflict handling, responsive/compact layout and persistent preferences are all
+documented — with shortcuts, fork-only install/update/uninstall, limitations and the INC-004 handoff —
+in **[docs/tui.md](docs/tui.md)**. Release notes: [CHANGELOG.md](CHANGELOG.md).
+
 ## Install
 
 Paste this to your Hermes agent:

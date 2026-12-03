@@ -1,0 +1,60 @@
+/* Agenda TUI — essential borders, clear hierarchy, semantic colors (with text markers too). */
+
+/* Header */
+#header { height: 1; background: $panel; }
+#brand { width: auto; padding: 0 1; text-style: bold; color: $primary; }
+#header-counts { width: 1fr; padding: 0 1; color: $text-muted; content-align: right middle; }
+
+/* Compact navigation (hidden unless compact) */
+#compactnav { display: none; height: 2; background: $surface; }
+
+/* Body: sidebar | main | detail */
+#body { height: 1fr; }
+#nav { width: 24; border-right: solid $panel; background: $surface; }
+#nav ListItem { height: 1; padding: 0 1; }
+#main { width: 1fr; }
+#chips { height: auto; padding: 0 1; color: $warning; background: $surface; }
+#tasks { height: 1fr; }
+#overview { height: 1fr; display: none; }
+#projects { height: 1fr; display: none; }
+#detail { width: 44; border-left: solid $panel; background: $surface; padding: 0 1; }
+
+/* Responsive modes (FR-003-002): full >= 120, medium >= 80, compact below */
+Dashboard.layout-medium #detail { display: none; }
+Dashboard.layout-compact #detail { display: none; }
+Dashboard.layout-compact #nav { display: none; }
+Dashboard.layout-compact #compactnav { display: block; }
+Dashboard.hide-detail #detail { display: none; }
+
+/* Overview counters and sections */
+#counters { grid-size: 4; grid-gutter: 1; height: auto; padding: 1; }
+.counter { height: 3; width: 1fr; }
+#ov-sections { padding: 0 1; height: auto; }
+
+/* Modal dialogs and forms */
+ModalScreen { align: center middle; }
+.dialog {
+    width: 72; max-width: 95%; height: auto; max-height: 95%;
+    background: $surface; border: thick $panel; padding: 1 2;
+}
+.dialog-title { text-style: bold; margin-bottom: 1; color: $primary; }
+.dialog-buttons { height: auto; margin-top: 1; align: center middle; }
+.dialog-buttons Button { margin: 0 1; }
+.hint { color: $text-muted; text-style: italic; height: auto; }
+.error { color: $error; height: auto; }
+.form { width: 84; height: 92%; }
+.form-fields { height: 1fr; }
+.form Label { height: 1; margin-top: 1; color: $text-muted; }
+.form Input, .form Select { width: 1fr; }
+.form TextArea { width: 1fr; height: 5; }
+.form-row { height: auto; }
+.form-row > Label { width: 12; margin-top: 0; }
+.form-row > Select, .form-row > Input { width: 1fr; margin: 0 1; }
+.choice { width: 1fr; margin: 0 0 1 0; }
+.detail-dialog { width: 70; height: 80%; }
+.help { width: 78; height: 90%; }
+
+/* Quick capture */
+CaptureScreen { align: center middle; background: $background; }
+.capture { width: 60; height: 92%; }
+.capture-fields { height: 1fr; }
