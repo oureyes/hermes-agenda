@@ -17,6 +17,15 @@ from zoneinfo import ZoneInfo
 OPEN_VERSION = 2
 SOFT_CAP = 15
 TEXT_MAX, CONTEXT_MAX = 120, 300  # chars per item; enforced on add/edit
+DESCRIPTION_MAX = 2000  # chars for the longer description field
+TAG_MAX, TAGS_MAX = 40, 10  # chars per tag, tags per item
+REF_MAX, REFS_MAX = 300, 10  # chars per reference, references per item
+STATES = ("inbox", "todo", "in_progress", "waiting", "someday", "done", "cancelled")
+OPEN_STATES = ("inbox", "todo", "in_progress", "waiting", "someday")
+DEFAULT_STATE = "inbox"  # a new item with no state asked for
+LEGACY_STATE = "todo"  # items stored before states existed were all actionable
+PRIORITIES = ("P1", "P2", "P3")  # optional; never assigned or changed automatically
+CLEAR = "none"  # edit value that removes an optional field
 DETAIL_HOURS = 48  # `agenda list`: items due this soon show their context line
 INJECT_HOURS = 24  # per-turn view: only items due within this window (or overdue)
 INJECT_MAX = 5     # and at most this many; the rest are a count
@@ -327,6 +336,60 @@ def _label(item):
     return item.get("project_name") or item.get("project") or "personal"
 
 
+def _state_of(i):
+    """The lifecycle state: the item's own, or `todo` for items stored before states existed."""
+    return i.get("state") or LEGACY_STATE
+
+
+def _pkey(i):
+    return PRIORITIES.index(i["priority"]) if i.get("priority") in PRIORITIES else len(PRIORITIES)
+
+
+def _rank(i):
+    r = i.get("rank")
+    return r if isinstance(r, int) and not isinstance(r, bool) else 0
+
+
+def _order(i):
+    """The deterministic order inside one due time: priority, then the stored rank, then creation.
+    Items from before ranks existed all read as rank 0, so their order stays the old one."""
+    return (_pkey(i), _rank(i), i["created"])
+
+
+def _next_rank(store):
+    return max((_rank(i) for i in store if not i.get("status")), default=-1) + 1
+
+
+def _backlog(i):
+    """The backlog is derived, never stored: open items with no time commitment."""
+    return not (i.get("when") or i.get("due") or i.get("scheduled"))
+
+
+def _marks(i):
+    """The state/priority prefix on a list line, empty for a plain todo with no priority."""
+    parts = [i["priority"]] if i.get("priority") in PRIORITIES else []
+    if i.get("state") and i["state"] != LEGACY_STATE:
+        parts.append(i["state"])
+    return " ".join(parts) + " | " if parts else ""
+
+
+def _bits(i):
+    """The INC-002 fields on a list line's detail row, compact and in a fixed order."""
+    out = []
+    if i.get("description"):
+        out.append(i["description"])
+    for k, lbl in (("due", "due"), ("scheduled", "sched"), ("review", "review")):
+        if i.get(k):
+            out.append(f"{lbl} {_fmt(i[k])}")
+    if i.get("duration"):
+        out.append(f"{i['duration']}m")
+    if i.get("tags"):
+        out.append(" ".join("#" + t for t in i["tags"]))
+    if i.get("refs"):
+        out.append("refs: " + ", ".join(i["refs"]))
+    return " | ".join(out)
+
+
 def _counts(items, keep):
     """'clashlens 2, hermes-agenda 1' for the project items that pass keep(item)."""
     c = {}
@@ -401,10 +464,22 @@ def _valid(i):
         return False
     if not isinstance(i.get("history", []), list) or not isinstance(i.get("stale_alarms", []), list):
         return False
-    if not all(isinstance(i.get(k, ""), str) for k in ("project", "project_name")):
+    if not all(isinstance(i.get(k, ""), str) for k in ("project", "project_name", "description")):
         return False
+    if i.get("state") is not None and i["state"] not in STATES:
+        return False
+    if i.get("priority") is not None and i["priority"] not in PRIORITIES:
+        return False
+    for k in ("tags", "refs"):
+        v = i.get(k)
+        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            return False
+    for k in ("rank", "duration"):
+        v = i.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
+            return False
     try:
-        for k in ("created", "when", "snooze_until"):
+        for k in ("created", "when", "snooze_until", "due", "scheduled", "review"):
             if k == "created" or i.get(k) is not None:
                 if datetime.fromisoformat(i[k]).tzinfo is None:
                     return False
@@ -644,7 +719,7 @@ def _render(items, now, budget=None, label=None, tag=False):
     With a token budget (~4 chars/token), stop early and count what's left. label names the
     project in the header; tag puts each item's project on its line (the all view)."""
     far = datetime.max.replace(tzinfo=_tz())
-    key = lambda i: (datetime.fromisoformat(i["when"]) if i.get("when") else far, i["created"])
+    key = lambda i: ((datetime.fromisoformat(i["when"]) if i.get("when") else far),) + _order(i)
     live = [i for i in sorted(items, key=key)
             if not (i.get("snooze_until") and datetime.fromisoformat(i["snooze_until"]) > now)]
     hidden = len(items) - len(live)
@@ -653,7 +728,7 @@ def _render(items, now, budget=None, label=None, tag=False):
     if len(live) > SOFT_CAP:
         head += f". Over {SOFT_CAP}: tick, drop or merge stale items"
     due = sum(1 for i in live if i.get("when") and datetime.fromisoformat(i["when"]) <= now)
-    head += " (tool `agenda`: add/done/drop/snooze/edit/list/search; keep it true)"
+    head += " (tool `agenda`: add/done/drop/snooze/edit/list/search/state/reopen/move; keep it true)"
     if due:
         head += (f". {due} due: raise ONE at a natural break (task just finished, or a casual message), never mid-task;"
                  " if they defer, snooze it: 'later' = +2h, 'tomorrow' = tomorrow, or the time they name")
@@ -665,12 +740,15 @@ def _render(items, now, budget=None, label=None, tag=False):
         w = it.get("when")
         wt = datetime.fromisoformat(w) if w else None
         when = f"{_rel(wt, now)}, {_fmt(w)}" if w else "NO DATE: set one"
-        line = f"- [{it['id']}] {when} | {who}: " + (f"({_label(it)}) " if tag else "") + it["text"]
+        line = f"- [{it['id']}] {_marks(it)}{when} | {who}: " + (f"({_label(it)}) " if tag else "") + it["text"]
         if it.get("remind_at"):  # also while pending: an alarm created just before a crash is this one
             line += f" | reminder {_fmt(it['remind_at'])}" + (f" #{it['remind_token']}" if it.get("remind_token") else "")
         if not budget or (wt and (wt - now).total_seconds() < DETAIL_HOURS * 3600):
             ctx = it.get("context") or "no context: add why/source/next step"
             line += f"\n    {ctx} (added {_fmt(it['created'])})"
+            bits = _bits(it)
+            if bits:
+                line += f"\n    {bits}"
         if limit and used + len(line) > limit:
             left = len(live) - n
             break
@@ -785,9 +863,48 @@ def _too_long(args):
         return f"error: text over {TEXT_MAX} chars; shorten it (detail goes in context)"
     if len(args.get("context") or "") > CONTEXT_MAX:
         return f"error: context over {CONTEXT_MAX} chars; keep why/source/next step only"
+    if len(args.get("description") or "") > DESCRIPTION_MAX:
+        return f"error: description over {DESCRIPTION_MAX} chars; keep the essentials"
+    if len(args.get("tags") or "") > TAGS_MAX * (TAG_MAX + 1):
+        return f"error: too many or too long tags (max {TAGS_MAX} tags of {TAG_MAX} chars)"
+    if len(args.get("refs") or "") > REFS_MAX * (REF_MAX + 1):
+        return f"error: too many or too long refs (max {REFS_MAX} refs of {REF_MAX} chars)"
 
 
-ACTIONS = ("list", "add", "done", "drop", "snooze", "edit", "search")
+def _words(s):
+    """A comma-separated list argument -> its trimmed, deduped, non-empty entries."""
+    return list(dict.fromkeys(w for w in (x.strip() for x in s.split(",")) if w))
+
+
+def _tags(s):
+    tags = _words(s)
+    if len(tags) > TAGS_MAX:
+        raise ValueError(f"too many tags (max {TAGS_MAX})")
+    if any(len(t) > TAG_MAX for t in tags):
+        raise ValueError(f"a tag is over {TAG_MAX} chars")
+    return tags
+
+
+def _refs(s):
+    refs = _words(s)
+    if len(refs) > REFS_MAX:
+        raise ValueError(f"too many refs (max {REFS_MAX})")
+    if any(len(r) > REF_MAX for r in refs):
+        raise ValueError(f"a ref is over {REF_MAX} chars")
+    return refs
+
+
+def _minutes(s):
+    try:
+        m = int(str(s).strip())
+    except (ValueError, OverflowError):
+        raise ValueError(f"duration {s!r} isn't a whole number of minutes")
+    if not 1 <= m <= 365 * 24 * 60:
+        raise ValueError("duration must be between 1 minute and a year")
+    return m
+
+
+ACTIONS = ("list", "add", "done", "drop", "snooze", "edit", "search", "state", "reopen", "move")
 READS = ("list", "search")
 
 
@@ -811,6 +928,12 @@ def _clean(args):
         raise ValueError(f"unknown action {out.get('action')!r}; use one of {', '.join(ACTIONS)}")
     if "owner" in out and out["owner"] not in ("me", "user"):
         raise ValueError("`owner` must be me or user")
+    if out.get("state") and out["state"] not in STATES:
+        raise ValueError(f"`state` must be one of {', '.join(STATES)}")
+    if out.get("priority") and out["priority"] not in PRIORITIES + (CLEAR,):
+        raise ValueError("`priority` must be P1, P2 or P3; none clears it")
+    if out.get("view") and out["view"] != "backlog":
+        raise ValueError("`view` must be backlog")
     return out
 
 
@@ -894,10 +1017,15 @@ def _handle(args, scope):
             tail = f"\n({waiting} closed item(s) waiting to move to the archive; `search` finds them)" if waiting else ""
             shown = [i for i in items if _in(i, view)]
             rest = len(items) - len(shown)
+            backlog = args.get("view") == "backlog"
+            if backlog:  # the backlog is derived: the open items with no time commitment
+                shown = [i for i in shown if _backlog(i)]
             if view.kind == "personal" and rest:  # a project's view says nothing of other lists: no bloat, no detours
                 tail = f"\nProjects: {_counts(items, lambda i: True)} open (`list` with project=<name>, or all)" + tail
             name = view.name if view.kind == "project" else None
             if not shown:
+                if backlog:
+                    return "backlog empty: every open item has a when, due or scheduled time" + tail
                 return f"agenda empty{' for ' + name if name else ''}" + tail
             sn = [f"- [{i['id']}] snoozed until {_fmt(i['snooze_until'])} | {i['text']}"
                   for i in shown if i.get("snooze_until") and datetime.fromisoformat(i["snooze_until"]) > now]
@@ -905,17 +1033,32 @@ def _handle(args, scope):
         if a in ("add", "edit") and _too_long(args):
             return _too_long(args)
         if a == "add":
-            if not (args.get("text") and args.get("when") and args.get("context")):
-                return "error: add needs `text`, `when` (today/tomorrow/this week/date/time) and `context` (why it matters, where it came from, next step)"
+            if not args.get("text"):
+                return "error: add needs `text` (a one-line title); `when`, `context` and the other fields are optional"
+            state = args.get("state") or DEFAULT_STATE
+            if state not in OPEN_STATES:
+                return "error: a new item can't start done or cancelled; add it, then close it"
             ids, iid = {i["id"] for i in store}, secrets.token_hex(2)
             while iid in ids:
                 iid = secrets.token_hex(2)
             it = {"id": iid, "uid": secrets.token_hex(8), "text": args["text"], "owner": args.get("owner", "me"),
-                  "created": now.isoformat(timespec="minutes"),
-                  "when": _parse_when(args["when"]).isoformat(timespec="minutes"),
-                  "context": args["context"]}
+                  "created": now.isoformat(timespec="minutes"), "state": state, "rank": _next_rank(store)}
+            for k in ("context", "description"):
+                if args.get(k):
+                    it[k] = args[k]
+            if args.get("tags"):
+                it["tags"] = _tags(args["tags"])
+            if args.get("refs"):
+                it["refs"] = _refs(args["refs"])
+            if args.get("priority") in PRIORITIES:  # only when explicitly asked for, never by default
+                it["priority"] = args["priority"]
+            for k in ("when", "due", "scheduled", "review"):
+                if args.get(k):
+                    it[k] = _parse_when(args[k]).isoformat(timespec="minutes")
+            if args.get("duration"):
+                it["duration"] = _minutes(args["duration"])
             place(it, view)
-            _log(it, "added", f"when {_fmt(it['when'])}")
+            _log(it, "added", f"when {_fmt(it['when'])}" if it.get("when") else state)
             store.append(it)
             wid, note = None, ""
             if args.get("remind_at"):
@@ -931,7 +1074,8 @@ def _handle(args, scope):
             if not it:
                 return f"no open item {args.get('id')!r}"
             status = "done" if a == "done" else "dropped"
-            it.update(status=status, closed=now.isoformat(timespec="minutes"), note=args.get("note", ""))
+            it.update(status=status, state="done" if a == "done" else "cancelled",
+                      closed=now.isoformat(timespec="minutes"), note=args.get("note", ""))
             _log(it, status, args.get("note", ""))
             _retire(it)
             return f"{a} [{it['id']}] archived" + joined(pre, _commit(store))
@@ -949,14 +1093,33 @@ def _handle(args, scope):
             it = find(args.get("id"))
             if not it:
                 return f"no open item {args.get('id')!r}"
-            for k in ("text", "owner", "context"):
-                if args.get(k):
+            for k in ("text", "owner", "context", "description"):
+                if args.get(k) == CLEAR and k in ("context", "description"):
+                    it.pop(k, None)
+                elif args.get(k):
                     it[k] = args[k]
-            if args.get("when"):
-                it["when"] = _parse_when(args["when"]).isoformat(timespec="minutes")
+            for k, parse in (("tags", _tags), ("refs", _refs)):
+                if args.get(k) == CLEAR:
+                    it.pop(k, None)
+                elif args.get(k):
+                    it[k] = parse(args[k])
+            if args.get("priority") == CLEAR:  # a priority is only ever set or cleared by hand
+                it.pop("priority", None)
+            elif args.get("priority") in PRIORITIES:
+                it["priority"] = args["priority"]
+            for k in ("when", "due", "scheduled", "review"):
+                if args.get(k) == CLEAR:
+                    it.pop(k, None)
+                elif args.get(k):
+                    it[k] = _parse_when(args[k]).isoformat(timespec="minutes")
+            if args.get("duration") == CLEAR:
+                it.pop("duration", None)
+            elif args.get("duration"):
+                it["duration"] = _minutes(args["duration"])
             if asked:
                 place(it, asked)
-            _log(it, "edited", ", ".join(k for k in ("text", "owner", "context", "when", "remind_at", "project") if args.get(k)))
+            _log(it, "edited", ", ".join(k for k in ("text", "owner", "context", "description", "when", "due",
+                 "scheduled", "review", "duration", "priority", "tags", "refs", "remind_at", "project") if args.get(k)))
             wid, note = None, ""
             if args.get("remind_at"):
                 remind = _parse_when(args["remind_at"])
@@ -964,6 +1127,76 @@ def _handle(args, scope):
                 _save(store)  # the edit and its planned reminder are on disk before the alarm exists
                 wid, note = _set_alarm(it, remind, "reminder", prev)
             return f"edited [{it['id']}]" + joined(pre, note, _commit(store, wid))
+        if a == "state":
+            it = find(args.get("id"))
+            if not it:
+                return f"no open item {args.get('id')!r}"
+            target = args.get("state")
+            if not target:
+                return f"error: state needs the new `state`: {', '.join(STATES)}"
+            if target in ("done", "cancelled"):
+                it.update(status=target, state=target, closed=now.isoformat(timespec="minutes"),
+                          note=args.get("note", ""))
+                _log(it, target, args.get("note", ""))
+                _retire(it)
+                return f"{target} [{it['id']}] archived" + joined(pre, _commit(store))
+            old = _state_of(it)
+            it["state"] = target
+            _log(it, "state", f"{old} -> {target}")
+            return f"[{it['id']}] {old} -> {target}" + joined(pre, _commit(store))
+        if a == "reopen":
+            rid = args.get("id")
+            target = args.get("state") or "todo"
+            if target not in OPEN_STATES:
+                return f"error: reopen needs an open `state`: {', '.join(OPEN_STATES)}"
+            hits = [x for x in store if x["id"] == rid]
+            live = next((x for x in hits if not x.get("status")), None)
+            if live:
+                return f"error: [{rid}] is open ({_state_of(live)}); use state to change it"
+            pending = next((x for x in hits if x.get("status")), None)
+            if pending:  # closed but not archived yet: take the close back
+                it = pending
+                was = it.pop("status")
+                it.pop("closed", None), it.pop("note", None)
+                it["state"] = target
+                _log(it, "reopened", f"was {was}")
+                return f"reopened [{rid}] as {target}" + joined(pre, _commit(store))
+            recs = [r for r in _records() if r.get("id") == rid and r.get("status")]
+            if not recs:
+                return f"error: no closed item {rid!r} to reopen"
+            r = recs[-1]
+            it = {k: v for k, v in r.items()
+                  if k not in ("status", "closed", "note", "wake_id", "stale_alarms",
+                               "remind_at", "remind_token", "alarm_pending")}
+            it["uid"] = secrets.token_hex(8)  # a fresh uid, so closing it again archives a new record
+            it["state"] = target
+            _log(it, "reopened", f"was {r.get('status')}")
+            store.append(it)
+            return f"reopened [{rid}] as {target}" + joined(pre, _commit(store))
+        if a == "move":
+            it = find(args.get("id"))
+            if not it:
+                return f"no open item {args.get('id')!r}"
+            to = (args.get("to") or "").strip().lower()
+            order = sorted(items, key=lambda i: (_rank(i), i["created"]))
+            rest = [i for i in order if i is not it]
+            if to == "top":
+                pos = 0
+            elif to == "bottom":
+                pos = len(rest)
+            elif to.startswith(("before:", "after:")):
+                tid = to.split(":", 1)[1].strip()
+                idx = next((n for n, x in enumerate(rest) if x["id"] == tid), None)
+                if idx is None:
+                    return f"error: no open item {tid!r} to move next to"
+                pos = idx if to.startswith("before:") else idx + 1
+            else:
+                return "error: move needs `to`: top, bottom, before:<id> or after:<id>"
+            rest.insert(pos, it)
+            for n, x in enumerate(rest):  # the ranks are stored, so the order survives every reload
+                x["rank"] = n
+            _log(it, "moved", to)
+            return f"moved [{it['id']}] to {to}" + joined(pre, _commit(store))
         if a == "search":
             q, out = (args.get("query") or "").lower(), []
             recs = list(_records())
@@ -1014,23 +1247,37 @@ _SCHEMA = {
     "name": "agenda",
     "description": (
         "Your running todo list, kept across sessions. Some agents show you items due within 24h automatically; otherwise call `list` at the start of a session. Add anything you owe the user or are waiting on them for. {projects}"
-        "Every item needs `when` (today, tomorrow, this week, a date or a time: when it must happen or be looked at) "
-        "and `context` (why it matters, where it came from, the next step). Items are raised in conversation when due, not by alarms. Security alerts (sign-ins, password or recovery changes) and money at risk are never agenda items: tell the user right away. "
+        "Only `text` (a one-line title) is required on add; `when` (today, tomorrow, this week, a date or a time: when it must happen or be looked at) and `context` (why it matters, where it came from, the next step) are wanted for anything time-bound. "
+        "Each item has a `state`: inbox (the default), todo, in_progress, waiting, someday; `done` and `cancelled` close it. The `state` action moves an item between states, `reopen` brings a closed one back with its id and history. "
+        "`priority` (P1, P2, P3) is optional and only set when the user asks for one; nothing assigns or changes it automatically, and being overdue never reprioritizes an item. `move` (top, bottom, before:<id>, after:<id>) saves a manual order; `list` with `view` = backlog shows the open items with no when/due/scheduled time. "
+        "Independent optional time fields: `due` (deadline), `scheduled` (when work starts), `duration` (effort in minutes), `review` (when to look at it again), alongside `when`, `remind_at` and snooze. `description` holds longer detail; `tags` and `refs` (links, paths, ids) are comma-separated lists; every change is kept in the item's history. "
+        "Items are raised in conversation when due, not by alarms. Security alerts (sign-ins, password or recovery changes) and money at risk are never agenda items: tell the user right away. "
         "Use remind_at ONLY for hard deadlines that must fire even if the user is silent (flight check-in, a renewal cutoff, a timed job of yours); it only works where alarms are available, and the result says when it wasn't set. "
-        "Snooze hides an item until a time; it comes back into this list then, with no alarm. If the user defers: 'later' = +2h, 'tomorrow' only if they say it, else the time they name. "
+        "Snooze hides an item until a time whatever its state, and changes no state; it comes back into this list then, with no alarm. If the user defers: 'later' = +2h, 'tomorrow' only if they say it, else the time they name. "
         "Tick (done) or drop items the moment they resolve, with a short note; they move to a searchable archive. "
         "Keep it under 15 open: merge or drop stale items. Times: today, tomorrow, this week, next week, +2h, 14:30, 2026-11-20, 2026-11-20 14:30."
     ),
     "parameters": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["list", "add", "done", "drop", "snooze", "edit", "search"]},
-        "id": {"type": "string", "description": "item id for done/drop/snooze/edit"},
+        "action": {"type": "string", "enum": ["list", "add", "done", "drop", "snooze", "edit", "search", "state", "reopen", "move"]},
+        "id": {"type": "string", "description": "item id for done/drop/snooze/edit/state/reopen/move"},
         "text": {"type": "string", "description": "one line: what, and the next step"},
         "owner": {"type": "string", "enum": ["me", "user"], "description": "who has the next move (default me)"},
-        "when": {"type": "string", "description": "required on add: when it must happen or be looked at"},
-        "context": {"type": "string", "description": "required on add: why it matters, source, next step (1-2 lines)"},
+        "state": {"type": "string", "enum": ["inbox", "todo", "in_progress", "waiting", "someday", "done", "cancelled"], "description": "add: the initial state (default inbox); state: the new state; reopen: the state to reopen into (default todo)"},
+        "when": {"type": "string", "description": "when it must happen or be looked at; drives the due list (edit: none clears)"},
+        "context": {"type": "string", "description": "why it matters, source, next step (1-2 lines; edit: none clears)"},
+        "priority": {"type": "string", "enum": ["P1", "P2", "P3", "none"], "description": "optional; only when the user asks for one; none clears it"},
+        "description": {"type": "string", "description": "longer detail beyond the one-line text (edit: none clears)"},
+        "tags": {"type": "string", "description": "comma-separated tags; replaces the item's tags (none clears)"},
+        "refs": {"type": "string", "description": "comma-separated references: links, paths, ids; replaces the item's refs (none clears)"},
+        "due": {"type": "string", "description": "deadline, independent of when (none clears)"},
+        "scheduled": {"type": "string", "description": "when work on it is scheduled to start (none clears)"},
+        "duration": {"type": "string", "description": "expected effort in whole minutes (none clears)"},
+        "review": {"type": "string", "description": "when to review it (none clears)"},
         "remind_at": {"type": "string", "description": "hard deadlines only: schedules an alarm that fires even if the user is silent"},
-        "until": {"type": "string", "description": "snooze: hide until this time (default +2h); no alarm"},
-        "note": {"type": "string", "description": "done/drop: outcome, kept in the archive"},
+        "until": {"type": "string", "description": "snooze: hide until this time (default +2h); no alarm, no state change"},
+        "note": {"type": "string", "description": "done/drop/state done|cancelled: outcome, kept in the archive"},
+        "to": {"type": "string", "description": "move: top, bottom, before:<id> or after:<id>; the order is stored"},
+        "view": {"type": "string", "enum": ["backlog"], "description": "list: backlog shows the open items with no when/due/scheduled time"},
         "query": {"type": "string", "description": "search: text to find in the archive"},
         "project": {"type": "string", "description": "which list: a working directory path, a project name, personal or all (list/search). On edit, moves the item"},
     }, "required": ["action"]},

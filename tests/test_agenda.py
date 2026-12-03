@@ -875,6 +875,238 @@ class Projects(Store):
         self.assertIn("(personal)", r.stdout)
 
 
+class PersonalTaskManagement(Store):
+    """INC-002: title-only capture, lifecycle states, reopen, derived backlog, priority/rank and the
+    independent optional time fields - on top of the untouched v2 store."""
+
+    def item(self, iid):
+        return next(i for i in self.items() if i["id"] == iid)
+
+    def raw_add(self, **kw):
+        return self.core.handle({"action": "add", **kw})
+
+    def test_title_only_add_defaults_to_inbox(self):
+        out = self.raw_add(text="buy milk")
+        self.assertTrue(out.startswith("added ["), out)
+        it = self.item(out[7:11])
+        self.assertEqual(it["state"], "inbox")
+        self.assertNotIn("when", it)
+        self.assertNotIn("context", it)
+        self.assertIn("buy milk", self.core.handle({"action": "list"}))
+        self.assertEqual(self.core.due_now("s"), (None, False))  # no when: never injected as due
+
+    def test_add_without_text_is_an_error(self):
+        self.assertTrue(self.raw_add(when="+1h").startswith("error:"))
+        self.assertTrue(self.raw_add(text="x", state="done").startswith("error:"))
+        self.assertTrue(self.raw_add(text="x", state="nope").startswith("error:"))
+
+    def test_new_fields_round_trip(self):
+        out = self.raw_add(text="report", when="+1d", due="+2d", scheduled="+3h", review="+5d",
+                           duration="90", priority="P2", description="the long version",
+                           tags="work, urgent, work", refs="https://x.example, /tmp/f")
+        it = self.item(out[7:11])
+        self.assertEqual(it["tags"], ["work", "urgent"])  # deduped
+        self.assertEqual(it["refs"], ["https://x.example", "/tmp/f"])
+        self.assertEqual(it["duration"], 90)
+        self.assertEqual(it["priority"], "P2")
+        self.assertEqual(it["description"], "the long version")
+        for k in ("when", "due", "scheduled", "review"):
+            self.assertIsNotNone(datetime.fromisoformat(it[k]).tzinfo)
+        shown = self.core.handle({"action": "list"})
+        self.assertIn("P2", shown)
+        self.assertIn("#work #urgent", shown)
+        self.assertIn("the long version", shown)
+        self.assertIn("90m", shown)
+        self.assertTrue(self.raw_add(text="x", duration="soon").startswith("error:"))
+        self.assertTrue(self.raw_add(text="x", duration="0").startswith("error:"))
+
+    def test_state_transitions_are_logged_and_keep_the_item_open(self):
+        iid = self.raw_add(text="task")[7:11]
+        self.assertEqual(self.core.handle({"action": "state", "id": iid, "state": "in_progress"}),
+                         f"[{iid}] inbox -> in_progress")
+        self.assertEqual(self.core.handle({"action": "state", "id": iid, "state": "waiting"}),
+                         f"[{iid}] in_progress -> waiting")
+        it = self.item(iid)
+        self.assertEqual(it["state"], "waiting")
+        self.assertEqual([h[1] for h in it["history"]], ["added", "state", "state"])
+        self.assertEqual([h[2] for h in it["history"]][1:], ["inbox -> in_progress", "in_progress -> waiting"])
+        self.assertTrue(self.core.handle({"action": "state", "id": iid}).startswith("error:"))
+        self.assertEqual(self.core.handle({"action": "state", "id": "zzzz", "state": "todo"}),
+                         "no open item 'zzzz'")
+
+    def test_state_done_and_cancelled_archive_like_done_and_drop(self):
+        a = self.raw_add(text="finish")[7:11]
+        b = self.raw_add(text="abandon")[7:11]
+        self.assertEqual(self.core.handle({"action": "state", "id": a, "state": "done", "note": "shipped"}),
+                         f"done [{a}] archived")
+        self.assertEqual(self.core.handle({"action": "state", "id": b, "state": "cancelled", "note": "moot"}),
+                         f"cancelled [{b}] archived")
+        recs = [json.loads(l) for l in (self.dir / "archive.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["id"], r["status"], r["state"], r["note"]) for r in recs],
+                         [(a, "done", "done", "shipped"), (b, "cancelled", "cancelled", "moot")])
+        self.assertEqual(self.items(), [])
+
+    def test_reopen_keeps_the_stable_id_and_history(self):
+        iid = self.raw_add(text="task")[7:11]
+        self.core.handle({"action": "state", "id": iid, "state": "todo"})
+        self.core.handle({"action": "done", "id": iid, "note": "first pass"})
+        self.assertEqual(self.items(), [])
+        out = self.core.handle({"action": "reopen", "id": iid})
+        self.assertEqual(out, f"reopened [{iid}] as todo")
+        it = self.item(iid)
+        self.assertEqual([h[1] for h in it["history"]], ["added", "state", "done", "reopened"])
+        self.assertEqual(it["state"], "todo")
+        for gone in ("status", "closed", "note", "wake_id", "remind_at"):
+            self.assertNotIn(gone, it)
+        # reopen straight into another state
+        self.core.handle({"action": "done", "id": iid})
+        self.assertEqual(self.core.handle({"action": "reopen", "id": iid, "state": "someday"}),
+                         f"reopened [{iid}] as someday")
+        self.assertEqual(self.item(iid)["state"], "someday")
+
+    def test_reopening_and_closing_again_archives_a_second_record(self):
+        iid = self.raw_add(text="twice")[7:11]
+        uid = self.item(iid)["uid"]
+        self.core.handle({"action": "done", "id": iid, "note": "one"})
+        self.core.handle({"action": "reopen", "id": iid})
+        self.assertNotEqual(self.item(iid)["uid"], uid)  # a fresh uid, so the archive dedupe lets it close again
+        self.core.handle({"action": "done", "id": iid, "note": "two"})
+        recs = [json.loads(l) for l in (self.dir / "archive.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["id"], r["note"]) for r in recs], [(iid, "one"), (iid, "two")])
+        self.assertEqual(self.items(), [])
+
+    def test_reopen_errors(self):
+        self.assertTrue(self.core.handle({"action": "reopen", "id": "zzzz"}).startswith("error:"))
+        iid = self.raw_add(text="open")[7:11]
+        self.assertIn("is open", self.core.handle({"action": "reopen", "id": iid}))
+        self.assertTrue(self.core.handle({"action": "reopen", "id": iid, "state": "done"}).startswith("error:"))
+        self.assertEqual(self.item(iid)["state"], "inbox")  # untouched
+
+    def test_snooze_is_independent_of_state(self):
+        iid = self.raw_add(text="wait on them", state="waiting")[7:11]
+        self.core.handle({"action": "snooze", "id": iid, "until": "+1h"})
+        it = self.item(iid)
+        self.assertEqual(it["state"], "waiting")  # snoozing changes no state
+        self.assertIsNotNone(it.get("snooze_until"))
+        self.core.handle({"action": "state", "id": iid, "state": "todo"})
+        self.assertIsNotNone(self.item(iid).get("snooze_until"))  # and a state change keeps the snooze
+
+    def test_backlog_is_a_derived_view(self):
+        free = self.raw_add(text="no dates")[7:11]
+        dated = self.raw_add(text="dated", when="+1d")[7:11]
+        due_only = self.raw_add(text="deadline only", due="+2d")[7:11]
+        plan = self.raw_add(text="planned", scheduled="+3d")[7:11]
+        out = self.core.handle({"action": "list", "view": "backlog"})
+        self.assertIn(free, out)
+        for other in (dated, due_only, plan):
+            self.assertNotIn(other, out)
+        self.assertFalse(any("backlog" in json.dumps(i) for i in self.items()))  # derived, never stored
+        # giving the item a date takes it out of the backlog; clearing puts it back
+        self.core.handle({"action": "edit", "id": free, "due": "+1d"})
+        self.assertNotIn(free, self.core.handle({"action": "list", "view": "backlog"}))
+        self.core.handle({"action": "edit", "id": free, "due": "none"})
+        self.assertNotIn("due", self.item(free))
+        self.assertIn(free, self.core.handle({"action": "list", "view": "backlog"}))
+        self.assertTrue(self.core.handle({"action": "list", "view": "nope"}).startswith("error:"))
+        self.core.handle({"action": "done", "id": dated})
+        self.assertEqual(self.core.handle({"action": "list", "view": "backlog", "project": "all"}).count("\n- ["), 1)
+
+    def test_priority_is_never_assigned_or_changed_automatically(self):
+        iid = self.raw_add(text="p", when="+1h")[7:11]
+        self.assertNotIn("priority", self.item(iid))
+        overdue = self.raw_add(text="late", when="2020-01-01")[7:11]
+        shown = self.core.handle({"action": "list"})
+        self.assertIn("OVERDUE", shown)
+        self.assertNotIn("priority", self.item(overdue))  # being overdue reprioritizes nothing
+        self.core.handle({"action": "edit", "id": overdue, "when": "+2h"})
+        self.core.handle({"action": "snooze", "id": overdue, "until": "+1h"})
+        self.assertNotIn("priority", self.item(overdue))
+        self.core.handle({"action": "edit", "id": iid, "priority": "P1"})
+        self.core.handle({"action": "state", "id": iid, "state": "in_progress"})
+        self.assertEqual(self.item(iid)["priority"], "P1")  # a set priority survives edits and transitions
+        self.assertTrue(self.raw_add(text="x", priority="P9").startswith("error:"))
+        self.core.handle({"action": "edit", "id": iid, "priority": "none"})
+        self.assertNotIn("priority", self.item(iid))
+
+    def test_move_stores_a_deterministic_rank(self):
+        a = self.raw_add(text="a")[7:11]
+        b = self.raw_add(text="b")[7:11]
+        c = self.raw_add(text="c")[7:11]
+        self.assertEqual([self.item(i)["rank"] for i in (a, b, c)], [0, 1, 2])
+        self.assertEqual(self.core.handle({"action": "move", "id": c, "to": "top"}), f"moved [{c}] to top")
+        self.assertEqual([self.item(i)["rank"] for i in (a, b, c)], [1, 2, 0])
+        self.core.handle({"action": "move", "id": a, "to": f"after:{b}"})
+        self.assertEqual([self.item(i)["rank"] for i in (a, b, c)], [2, 1, 0])
+        self.core.handle({"action": "move", "id": c, "to": "bottom"})
+        self.assertEqual([self.item(i)["rank"] for i in (a, b, c)], [1, 0, 2])
+        backlog = self.core.handle({"action": "list", "view": "backlog"})
+        self.assertLess(backlog.index(f"[{b}]"), backlog.index(f"[{a}]"))  # the stored rank orders the list
+        self.assertTrue(self.core.handle({"action": "move", "id": a}).startswith("error:"))
+        self.assertTrue(self.core.handle({"action": "move", "id": a, "to": "sideways"}).startswith("error:"))
+        self.assertTrue(self.core.handle({"action": "move", "id": a, "to": "before:zzzz"}).startswith("error:"))
+
+    def test_legacy_v2_items_without_the_new_fields_stay_valid(self):
+        created = datetime.now(timezone.utc).isoformat(timespec="minutes")
+        old = {"id": "ab12", "uid": "u" * 16, "text": "old item", "owner": "me", "created": created,
+               "when": created, "context": "c", "history": [[created, "added", ""]]}
+        self.dir.mkdir(parents=True)
+        (self.dir / "open.json").write_text(json.dumps({"version": 2, "items": [old]}))
+        shown = self.core.handle({"action": "list"})
+        self.assertIn("old item", shown)
+        self.assertNotIn("inbox", shown)  # a stateless legacy item reads as todo and shows no marker
+        self.assertEqual(self.core.handle({"action": "state", "id": "ab12", "state": "waiting"}),
+                         "[ab12] todo -> waiting")
+        self.assertEqual(self.item("ab12")["state"], "waiting")
+
+    def test_bad_new_fields_are_store_errors_and_nothing_is_overwritten(self):
+        created = datetime.now(timezone.utc).isoformat(timespec="minutes")
+        base = {"id": "ab12", "text": "t", "owner": "me", "created": created, "history": []}
+        for bad in ({"state": "finished"}, {"priority": "P9"}, {"rank": "1"}, {"duration": True},
+                    {"tags": "work"}, {"due": created.replace("+00:00", "")}):
+            self.dir.mkdir(parents=True, exist_ok=True)
+            raw = json.dumps({"version": 2, "items": [{**base, **bad}]})
+            (self.dir / "open.json").write_text(raw)
+            self.assertTrue(self.core.handle({"action": "list"}).startswith("error:"), bad)
+            self.assertEqual((self.dir / "open.json").read_text(), raw)
+
+    def test_cli_exposes_the_increment(self):
+        self.assertEqual(self.run_bin("add", "milk").stdout.strip()[:6], "added ")
+        iid = json.loads((self.dir / "open.json").read_text())["items"][0]["id"]
+        self.assertEqual(self.run_bin("state", iid, "todo").returncode, 0)
+        self.assertEqual(self.run_bin("move", iid, "top").returncode, 0)
+        self.assertIn("milk", self.run_bin("backlog").stdout)
+        r = self.run_bin("--json", "done", iid)
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue(json.loads(r.stdout)["ok"])
+        r = self.run_bin("--json", "reopen", iid)
+        self.assertEqual(json.loads(r.stdout), {"ok": True, "action": "reopen", "result": f"reopened [{iid}] as todo"})
+        self.assertEqual(self.item(iid)["state"], "todo")
+
+    def test_cli_json_errors_and_exit_codes(self):
+        r = self.run_bin("--json", "state", "zzzz", "todo")
+        self.assertEqual(r.returncode, 1)  # a tool error
+        body = json.loads(r.stdout)
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["error"], "no open item 'zzzz'")
+        r = self.run_bin("--json", "nope")
+        self.assertEqual(r.returncode, 2)  # bad usage
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        r = self.run_bin("--json", "call", "{")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not JSON", json.loads(r.stdout)["error"])
+
+    def test_schema_exposes_the_increment(self):
+        s = self.core.SCHEMA
+        self.assertEqual(s["parameters"]["properties"]["action"]["enum"],
+                         ["list", "add", "done", "drop", "snooze", "edit", "search", "state", "reopen", "move"])
+        props = s["parameters"]["properties"]
+        for p in ("state", "priority", "description", "tags", "refs", "due", "scheduled", "duration",
+                  "review", "to", "view"):
+            self.assertIn(p, props)
+        self.assertEqual(props["state"]["enum"],
+                         ["inbox", "todo", "in_progress", "waiting", "someday", "done", "cancelled"])
+
+
 class Manifests(unittest.TestCase):
     def test_hook_commands_quote_the_plugin_root(self):
         claude = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())

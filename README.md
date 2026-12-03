@@ -69,14 +69,17 @@ Notes:
 - Known limit: if Hermes is killed in the moment between creating a wake alarm and saving its id, the agenda can't cancel that alarm. If the item is closed before it fires, Wake may still show its notice, though the agent then sees the item is closed and does nothing.
 - Only Hermes can set alarms (`remind_at`). In the other agents, items still come up when due, and closing an item cancels any alarm Hermes set for it. If that cancel fails, the tool says so and the cancel is retried on later changes (up to 10 times). Each alarm carries a schedule token (`#abc123`, shown by `agenda list`) and tells Hermes to act only while the open item still shows that token, so an alarm that couldn't be cancelled, or was replaced, stays quiet.
 
-**Any other MCP client** can run `bin/agenda mcp` from a clone for the tool. From a shell: `bin/agenda list`, `bin/agenda add "text" --when tomorrow --context "why"`, `bin/agenda done <id>`.
+**Any other MCP client** can run `bin/agenda mcp` from a clone for the tool. From a shell: `bin/agenda list`, `bin/agenda add "text" --when tomorrow --context "why"`, `bin/agenda done <id>`. Only the title is required: `bin/agenda add "text"` captures to the inbox. Also `state <id> <state>`, `reopen <id>`, `move <id> top|bottom|before:<id>|after:<id>`, `backlog`, and `--json <command>` for structured output (`{"ok", "action", "result"|"error"}`; exit codes 0 success, 1 tool error, 2 bad usage).
 
 Outside Hermes, settings come from environment variables: `AGENDA_DIR` (the store; default `$HERMES_HOME/agenda`, else `~/.hermes/agenda`), `AGENDA_PROJECT` (the working directory, for agents that don't report one), `AGENDA_USER_NAME`, `AGENDA_TIMEZONE` and `AGENDA_MAX_TOKENS`. Alarms set by 1.1 or later are cancelled in the Hermes profile that set them, whatever `AGENDA_DIR` says; older alarm ids are looked for in every profile. Some agents don't pass your shell's environment to plugins (Codex, and OpenCode's background server), so those use the default store unless the variable is set where the agent starts. The store is shared per machine; agents on different machines each have their own.
 
 ## What it does
 
-- One `agenda` tool with `add`, `done`, `drop`, `snooze`, `edit`, `list` and `search`.
-- Every item has a `when` (today, tomorrow, this week, next week, a date or a time) and a `context` line saying why it matters, where it came from and the next step.
+- One `agenda` tool with `add`, `done`, `drop`, `snooze`, `edit`, `list`, `search`, `state`, `reopen` and `move`.
+- Every item has a one-line `text`; a `when` (today, tomorrow, this week, next week, a date or a time) and a `context` line saying why it matters, where it came from and the next step are wanted for anything time-bound, and title-only capture goes to the inbox.
+- Each item has a lifecycle `state`: `inbox` (the default), `todo`, `in_progress`, `waiting`, `someday`, and `done`/`cancelled`, which close it. `reopen` brings a closed item back with the same id and its full history.
+- Optional fields, all independent: `priority` (P1/P2/P3, only ever set or changed by hand - overdue never reprioritizes), a stored manual order (`move`), `description`, `tags`, `refs`, and the time fields `due`, `scheduled`, `duration` (minutes) and `review` alongside `when`, `remind_at` and snooze. Snooze never changes the state.
+- The backlog is a derived view (`list` with `view: backlog`, or `bin/agenda backlog`): the open items with no `when`, `due` or `scheduled` time. Nothing is stored as "in the backlog".
 - In coding agents, items belong to the project being worked on, and each project sees only its own list (see [Projects](#projects)).
 - Each turn, the plugin shows the agent only items due within 24 hours, at most 5, one line each. Overdue items also get their context line. When nothing is due, it adds nothing. `agenda list` shows the rest.
 - Snooze hides an item until a time. It then comes back into the list and the agent raises it the next time you talk, so no alarm is needed.

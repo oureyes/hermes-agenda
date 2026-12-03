@@ -7,9 +7,18 @@
   agenda hook text [SESSION] [--cwd DIR]
                                   plain due list for TS adapters (Pi, OpenCode); no SESSION = always full
   agenda schema | call '<json>'   the tool's JSON schema, and one tool call, for TS adapters
-  agenda list | search <query>    plain CLI; also add, done, drop, snooze, edit
-  agenda add "text" --when tomorrow --context "why, source, next step"
+  agenda list | search <query>    plain CLI; also add, done, drop, snooze, edit, state, reopen, move
+  agenda backlog                  the derived backlog: open items with no when/due/scheduled time
+  agenda add "text" [--when tomorrow] [--context "why, source, next step"] [--state inbox]
+                                  only the title is required; --due, --scheduled, --duration,
+                                  --review, --priority, --description, --tags, --refs are optional
+  agenda state <id> <state>       inbox|todo|in_progress|waiting|someday|done|cancelled
+  agenda reopen <id> [state]      bring a closed item back, keeping its id and history
+  agenda move <id> <to>           top | bottom | before:<id> | after:<id>; the order is stored
   agenda done <id> --note "outcome"
+  agenda --json <command>         the same command, result printed as {"ok", "action", "result"|"error"}
+
+Exit codes: 0 success, 1 a tool error (the result says why), 2 bad usage.
 
 Store: $AGENDA_DIR, else $HERMES_HOME/agenda, else ~/.hermes/agenda (shared with Hermes on this machine).
 Project: items belong to the git repo (or folder) an agent works in, and each project sees only its
@@ -79,7 +88,7 @@ def _schema(state=None):
     return core.schema(coding=True, here=here)
 
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # MCP revisions this server speaks
 
 
@@ -193,44 +202,68 @@ def hook(host, session=None, cwd=None):
         sys.exit(f"agenda: unknown hook host {host!r} (claude, codex, agy, copilot, cursor, text)")
 
 
-POSITIONAL = {"add": "text", "edit": "id", "done": "id", "drop": "id", "snooze": "id", "search": "query"}
+POSITIONAL = {"add": ("text",), "edit": ("id",), "done": ("id",), "drop": ("id",), "snooze": ("id",),
+              "search": ("query",), "state": ("id", "state"), "reopen": ("id", "state"), "move": ("id", "to")}
 OPTIONS = set(core.SCHEMA["parameters"]["properties"]) - {"action"}  # includes project
 
 
-def cli(argv):
+def _usage(msg, as_json=False):
+    if as_json:
+        print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+    else:
+        print(f"agenda: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def _result(text, action, as_json):
+    """Print a tool result: plain text, or structured JSON with the machine-readable error flag."""
+    ok = not core.is_error(text)
+    if as_json:
+        print(json.dumps({"ok": ok, "action": action, "result" if ok else "error": text}, ensure_ascii=False))
+    else:
+        print(text)
+    return 0 if ok else 1
+
+
+def cli(argv, as_json=False):
     action, rest = argv[0], argv[1:]
+    if action == "backlog":  # a derived view of list, not an action of its own
+        action, rest = "list", ["--view", "backlog", *rest]
     if action not in core.ACTIONS:
-        sys.exit(f"agenda: unknown command {action!r} (agenda --help)")
+        _usage(f"unknown command {argv[0]!r} (agenda --help)", as_json)
     args = {"action": action}
+    pos = iter(POSITIONAL.get(action, ()))
     while rest:
         a = rest.pop(0)
         if a.startswith("--"):
             key = a[2:].replace("-", "_")
             if key not in OPTIONS:
-                sys.exit(f"agenda: unknown option {a}")
+                _usage(f"unknown option {a}", as_json)
             if not rest or rest[0].startswith("--"):
-                sys.exit(f"agenda: {a} needs a value")
+                _usage(f"{a} needs a value", as_json)
             args[key] = rest.pop(0)
-        elif action in POSITIONAL and POSITIONAL[action] not in args:
-            args[POSITIONAL[action]] = a
         else:
-            sys.exit(f"agenda: unexpected argument {a!r}")
-    text = core.handle(args, scope=_scope())
-    print(text)
-    return 1 if core.is_error(text) else 0
+            key = next(pos, None)
+            if key is None or key in args:
+                _usage(f"unexpected argument {a!r}", as_json)
+            args[key] = a
+    return _result(core.handle(args, scope=_scope()), action, as_json)
 
 
-def call(raw):
+def call(raw, as_json=False):
     try:
-        text = core.handle(json.loads(raw), scope=_scope())
+        args = json.loads(raw)
     except ValueError as e:
-        text = f"error: arguments are not JSON ({e})"
-    print(text)
-    return 1 if core.is_error(text) else 0
+        return _result(f"error: arguments are not JSON ({e})", "call", as_json)
+    action = args.get("action") if isinstance(args, dict) else None
+    return _result(core.handle(args, scope=_scope()), action or "call", as_json)
 
 
 if __name__ == "__main__":
     cmd = sys.argv[1:] or ["list"]
+    as_json = False
+    if cmd[0] == "--json":
+        as_json, cmd = True, cmd[1:] or ["list"]
     if cmd[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
     elif cmd[0] == "mcp":
@@ -238,7 +271,7 @@ if __name__ == "__main__":
     elif cmd[0] == "schema":
         print(json.dumps(_schema()))
     elif cmd[0] == "call":
-        sys.exit(call(cmd[1] if len(cmd) > 1 else sys.stdin.read()))
+        sys.exit(call(cmd[1] if len(cmd) > 1 else sys.stdin.read(), as_json))
     elif cmd[0] == "hook":
         rest, cwd = cmd[2:], None
         if "--cwd" in rest:
@@ -246,4 +279,4 @@ if __name__ == "__main__":
             cwd, rest = (rest[i + 1] if i + 1 < len(rest) else None), rest[:i] + rest[i + 2:]
         hook(cmd[1] if len(cmd) > 1 else "claude", rest[0] if rest else None, cwd)
     else:
-        sys.exit(cli(cmd))
+        sys.exit(cli(cmd, as_json))
