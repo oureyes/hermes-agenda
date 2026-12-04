@@ -36,6 +36,14 @@ sole publication source for the Agenda TUI (INC-003) and later increments.
 - Version bumped to 1.4.0 across plugin manifests and the core.
 - `docs/tui.md` §12–13: the INC-004 handoff now points at the shipped adapter.
 
+### Fixed
+- **TUI crash on filesystem-path project scopes** (found by the Herdr workspace smoke; the
+  preflight's parser-only `--project <path>` gap): the dashboard header rendered `[/tmp/…]` as
+  Rich markup (a closing tag) and raised `MarkupError`. Header/chips and the settings/form error
+  lines now render as literal `Text`; regression test covers full + compact layouts.
+- Herdr manifest commands are cwd-independent (`HERDR_PLUGIN_ROOT`), so `plugin pane open --cwd`
+  no longer breaks pane entrypoints.
+
 ### Preserved (no regressions)
 - The TUI, core, CLI contract, JSON v2 storage, Hermes adapter and HermesAlarms are untouched;
   all 214 pre-existing tests still pass. Textual stays optional.

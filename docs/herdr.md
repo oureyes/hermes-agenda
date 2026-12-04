@@ -136,6 +136,9 @@ tracked); Herdr's session-modal semantics prevent a second popup (`ui_busy` is r
 `close` closes tracked live panes plus verified-owned recovered panes, and prunes stale entries.
 It never closes a pane it cannot verify as this plugin's Agenda TUI.
 
+Plugin panes close when the TUI exits (`q`, or capture save/cancel) — verified in the smoke. The
+next invoke opens a fresh pane; nothing is left behind.
+
 ## 5. Canonical CLI resolution and the Textual venv
 
 The adapter resolves the Agenda executable with the same chain as the TUI (`docs/tui.md` §6),
