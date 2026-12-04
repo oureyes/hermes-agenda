@@ -107,7 +107,12 @@ class PaneExecDelegationTest(IntegrationBase):
         self.record = self.base / "cli-record.json"
         self.env["HERDR_PLUGIN_ROOT"] = str(self.plugin_root)
         self.env["FAKE_CLI_RECORD"] = str(self.record)
-        self.env["PATH"] = str(self.base / "no-bin")   # no launcher on PATH: sibling must win
+        # Hermetic PATH: a python3 for the fake CLI's `env python3` shebang, but no `agenda`
+        # launcher and no dependence on a real venv or the system PATH (CI stdlib-only job).
+        pybin = self.base / "pybin"
+        pybin.mkdir()
+        (pybin / "python3").symlink_to(sys.executable)
+        self.env["PATH"] = str(pybin)
 
     def recorded(self):
         return json.loads(self.record.read_text())
