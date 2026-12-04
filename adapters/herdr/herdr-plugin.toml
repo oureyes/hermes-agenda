@@ -12,42 +12,44 @@ platforms = ["linux", "macos"]
 
 # Actions run detached; their report lands in `herdr plugin log list --plugin agenda`.
 # No startup or event hooks: the plugin is inert until an action is invoked.
+# Commands resolve agenda.py through HERDR_PLUGIN_ROOT (injected by Herdr) so they work even
+# when `plugin pane open --cwd` overrides the default plugin-root working directory.
 
 [[actions]]
 id = "panel"
 title = "Agenda: open or focus the compact panel"
 contexts = ["global", "workspace"]
-command = ["python3", "agenda.py", "action", "panel"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action panel"]
 
 [[actions]]
 id = "dashboard"
 title = "Agenda: open or focus the global dashboard"
 contexts = ["global", "workspace"]
-command = ["python3", "agenda.py", "action", "dashboard"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action dashboard"]
 
 [[actions]]
 id = "capture"
 title = "Agenda: quick capture (popup)"
 contexts = ["global", "workspace"]
-command = ["python3", "agenda.py", "action", "capture"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action capture"]
 
 [[actions]]
 id = "workspace"
 title = "Agenda: open or focus this workspace's list"
 contexts = ["global", "workspace"]
-command = ["python3", "agenda.py", "action", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action workspace"]
 
 [[actions]]
 id = "close"
 title = "Agenda: close the plugin's panes"
 contexts = ["global", "workspace"]
-command = ["python3", "agenda.py", "action", "close"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action close"]
 
 [[actions]]
 id = "doctor"
 title = "Agenda: diagnostics (read-only)"
 contexts = ["global", "workspace"]
-command = ["python3", "agenda.py", "action", "doctor"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action doctor"]
 
 # Pane entrypoints exec the canonical `agenda tui`; the TUI owns the terminal.
 
@@ -55,13 +57,13 @@ command = ["python3", "agenda.py", "action", "doctor"]
 id = "panel"
 title = "Agenda"
 placement = "split"
-command = ["python3", "agenda.py", "pane", "panel"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane panel"]
 
 [[panes]]
 id = "dashboard"
 title = "Agenda dashboard"
 placement = "tab"
-command = ["python3", "agenda.py", "pane", "dashboard"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane dashboard"]
 
 [[panes]]
 id = "capture"
@@ -69,10 +71,10 @@ title = "Agenda capture"
 placement = "popup"
 width = "70%"
 height = "60%"
-command = ["python3", "agenda.py", "pane", "capture"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane capture"]
 
 [[panes]]
 id = "workspace"
 title = "Agenda (workspace)"
 placement = "split"
-command = ["python3", "agenda.py", "pane", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane workspace"]

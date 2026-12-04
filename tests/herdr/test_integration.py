@@ -180,6 +180,22 @@ class PaneExecDelegationTest(IntegrationBase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("no canonical agenda CLI", proc.stderr)
 
+    def test_manifest_command_works_from_foreign_cwd(self):
+        # Regression: `plugin pane open --cwd` overrides the plugin-root cwd; the manifest
+        # command must still find agenda.py via HERDR_PLUGIN_ROOT (found live in the lab).
+        try:
+            import tomllib
+        except ImportError:
+            self.skipTest("tomllib needs Python 3.11+")
+        manifest = tomllib.loads((ROOT / "adapters" / "herdr" / "herdr-plugin.toml").read_text())
+        cmd = next(p["command"] for p in manifest["panes"] if p["id"] == "panel")
+        env = {**self.env, "HERDR_PLUGIN_ROOT": str(ROOT / "adapters" / "herdr"),
+               "AGENDA_CLI": str(self.fake_cli), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        proc = subprocess.run(cmd, cwd=str(self.base), capture_output=True, text=True,
+                              env=env, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.recorded()["argv"][1:], ["tui", "--compact", "--project", "all"])
+
 
 class ActionLifecycleTest(IntegrationBase):
     def test_open_focus_close_lifecycle(self):

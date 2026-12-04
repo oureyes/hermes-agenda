@@ -7,6 +7,7 @@ ConflictDialog with the user's input preserved — never a silent overwrite.
 """
 from datetime import datetime
 
+from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -109,7 +110,7 @@ class TaskForm(ModalScreen):
             title.focus()
 
     def _show_error(self, message):
-        self.query_one("#f-error", Static).update(message)
+        self.query_one("#f-error", Static).update(Text(message))
 
     def _value(self, fid):
         w = self.query_one(f"#{fid}")

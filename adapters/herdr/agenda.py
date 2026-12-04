@@ -240,6 +240,9 @@ def herdr(args, env, timeout=HERDR_TIMEOUT):
     if isinstance(body, dict):
         if proc.returncode == 0 and "result" in body:
             return {"ok": True, "result": body["result"], "rc": proc.returncode, "raw": raw}
+        if proc.returncode == 0 and "error" not in body:
+            # some commands (e.g. `status server --json`) print a bare JSON object
+            return {"ok": True, "result": body, "rc": proc.returncode, "raw": raw}
         err = body.get("error") or {}
         msg = err.get("message") if isinstance(err, dict) else str(err)
         code = err.get("code") if isinstance(err, dict) else None
@@ -259,7 +262,8 @@ def _foreground_argv(pane_id, env):
     r = herdr(["pane", "process-info", "--pane", pane_id], env)
     if not r["ok"]:
         return []
-    info = (r["result"] or {}).get("process_info") or {}
+    result = r["result"] or {}
+    info = result.get("process_info") or result
     argv = []
     for proc in info.get("foreground_processes") or []:
         if isinstance(proc.get("argv"), list) and proc["argv"]:
@@ -313,7 +317,7 @@ def find_owned_panes(cfg, env):
         return []
     found = []
     for pane in (snap["result"] or {}).get("panes") or []:
-        title = pane.get("title") or ""
+        title = pane.get("label") or pane.get("title") or ""
         term = pane.get("terminal_title") or pane.get("terminal_title_stripped") or ""
         pid = pane.get("pane_id")
         if not pid or (title not in PANE_TITLES.values() and not term.startswith("AGENDA")):
@@ -332,7 +336,7 @@ def find_owned_pane(entrypoint, project, cfg, env):
     if not snap["ok"]:
         return None
     for pane in (snap["result"] or {}).get("panes") or []:
-        title = pane.get("title") or ""
+        title = pane.get("label") or pane.get("title") or ""
         term = pane.get("terminal_title") or pane.get("terminal_title_stripped") or ""
         if title != PANE_TITLES.get(entrypoint) and not term.startswith("AGENDA"):
             continue
@@ -389,7 +393,9 @@ def open_or_focus(scope_key, entrypoint, placement, cfg, ctx, env, project=None)
     if not r["ok"]:
         return {"ok": False, "action": scope_key, "result": "error", "error": r["error"],
                 **({"code": r["code"]} if r.get("code") else {})}
-    pane = ((r["result"] or {}).get("pane") or {})
+    result = r["result"] or {}
+    plugin_pane = result.get("plugin_pane") or {}
+    pane = plugin_pane.get("pane") or result.get("pane") or plugin_pane
     pane_id = pane.get("pane_id")
     if pane_id:
         state["panes"][scope_key] = {"pane_id": pane_id, "entrypoint": entrypoint,

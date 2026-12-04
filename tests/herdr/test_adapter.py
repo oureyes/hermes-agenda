@@ -36,7 +36,7 @@ def out(body, rc=0):
 if argv[:1] == ["--version"]:
     print("herdr 0.9.5-fake"); sys.exit(0)
 if argv[:2] == ["status", "server"]:
-    out({"result": {"running": True}})
+    print(json.dumps({"running": True, "version": "0.9.5-fake"})); sys.exit(0)   # bare object, no envelope
 if argv[:2] == ["plugin", "list"]:
     out({"result": {"plugins": state.get("plugins", [{"id": "agenda", "enabled": True}])}})
 if argv[:2] == ["pane", "get"]:
@@ -45,7 +45,7 @@ if argv[:2] == ["pane", "get"]:
         out({"result": {"pane_id": pid, "workspace_id": "w1", "tab_id": "w1:t1"}})
     out({"error": {"code": "pane_not_found", "message": f"pane {pid} not found"}}, 1)
 if argv[:2] == ["api", "snapshot"]:
-    panes = [{"pane_id": p, "title": state.get("titles", {}).get(p),
+    panes = [{"pane_id": p, "label": state.get("titles", {}).get(p), "title": None,
               "terminal_title": state.get("term_titles", {}).get(p)} for p in state["live"]]
     out({"result": {"panes": panes}})
 if argv[:2] == ["pane", "process-info"]:
@@ -61,7 +61,10 @@ if argv[:3] == ["plugin", "pane", "open"]:
                                            "workspace": "Agenda (workspace)", "capture": "Agenda capture"}[entry]
     state.setdefault("processes", {})[pid] = [{"argv": ["/fake/bin/agenda", "tui"] + state.get("open_argv_tail", [])}]
     state_path.write_text(json.dumps(state))
-    out({"result": {"plugin_id": "agenda", "entrypoint": entry, "pane": {"pane_id": pid}}})
+    out({"result": {"plugin_id": "agenda", "entrypoint": entry,
+                    "plugin_pane": {"plugin_id": "agenda", "entrypoint": entry,
+                                    "pane": {"pane_id": pid, "label": state["titles"][pid]}},
+                    "type": "plugin_pane_opened"}})
 if argv[:3] == ["plugin", "pane", "focus"]:
     out({"result": {"pane_id": argv[3]}})
 if argv[:3] == ["plugin", "pane", "close"]:
@@ -329,6 +332,11 @@ class HerdrWrapperTest(AdapterTestBase):
         r = ad.herdr(["--version"], self.env)
         self.assertTrue(r["ok"])
         self.assertIn("fake", r["raw"])
+
+    def test_bare_json_object_is_ok(self):
+        r = ad.herdr(["status", "server", "--json"], self.env)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["result"]["running"])
 
     def test_missing_binary(self):
         self.env["HERDR_BIN_PATH"] = str(self.base / "absent-herdr")

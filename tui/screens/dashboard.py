@@ -6,6 +6,7 @@ forms. All data arrives through the CLI client — this screen never reads stora
 """
 import webbrowser
 
+from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -139,7 +140,9 @@ class Dashboard(Screen):
         text = f"Open: {counts.get('all', 0)}   Today: {counts.get('today', 0)}   Overdue: {counts.get('overdue', 0)}   Archived: {counts.get('archived', 0)}"
         if scope != "all":
             text = f"[{scope}]  " + text
-        self.query_one("#header-counts", Static).update(text)
+        # Text, not str: a filesystem-path scope (Herdr workspace scoping) or any bracketed user
+        # text must render literally, never as Rich markup (a path like [/tmp/…] is a closing tag).
+        self.query_one("#header-counts", Static).update(Text(text))
 
     def _update_chips(self):
         chips = self.state.filters.chips()
@@ -149,7 +152,7 @@ class Dashboard(Screen):
         parts.append(f"sort: {self.state.sort}{' ↓' if self.state.desc else ' ↑'}")
         if self.state.group_by:
             parts.append(f"group: {self.state.group_by}")
-        self.query_one("#chips", Static).update("   ".join(parts))
+        self.query_one("#chips", Static).update(Text("   ".join(parts)))
 
     def _update_detail(self):
         detail = self.query_one("#detail", TaskDetail)
