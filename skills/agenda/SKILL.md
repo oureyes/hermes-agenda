@@ -1,6 +1,6 @@
 ---
 name: agenda
-description: Your own todo list that lasts across sessions and agents. Use at the start of a session to see what's due, and whenever something comes up that you or the user must do later.
+description: Usa questa skill quando ti viene chiesto di aggiungere o modificare in agenda una attività
 ---
 
 You have an `agenda` tool backed by a list that outlives this session and is shared with the user's other agents.
