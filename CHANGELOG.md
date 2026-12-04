@@ -28,7 +28,7 @@ sole publication source for the Agenda TUI (INC-003) and later increments.
 - Documentation: `docs/herdr.md` (install/update/uninstall fork-only, actions, scopes, keybindings,
   config, diagnostics, limitations), `adapters/herdr/README.md`, `docs/herdr-smoke.md` (macOS smoke
   evidence from the guarded named Herdr lab).
-- Tests: `tests/herdr/` — 61 unit/integration tests (fake Herdr executable with recorded argv, real
+- Tests: `tests/herdr/` — 63 unit/integration tests (fake Herdr executable with recorded argv, real
   CLI against an explicit temporary `AGENDA_DIR`, pane-exec delegation, open-or-focus/close
   lifecycle, manifest contract). Full suite: 275 tests with Textual, 232 + 2 module skips without.
 

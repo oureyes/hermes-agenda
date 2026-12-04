@@ -499,7 +499,9 @@ class RefreshConflictTest(TuiTest):
     async def test_external_change_appears_and_selection_preserved(self):
         a = await self.add("first")
         await self.add("second")
-        self.config.set("refresh_interval", 0.05)
+        # 0.5s, not 0.05s: the poll worker is exclusive, so an interval shorter than a CLI
+        # subprocess cancels every in-flight poll and refresh starves on slow CI runners.
+        self.config.set("refresh_interval", 0.5)
         app = self.make_app({"view": "all"})
         async with app.run_test(size=(140, 40)) as pilot:
             await self.settle(pilot)
@@ -512,7 +514,7 @@ class RefreshConflictTest(TuiTest):
             import asyncio
             # Wait for the refresh cycle to land (bounded): a fixed sleep flakes on slow CI
             # runners where each CLI subprocess takes longer than the poll interval.
-            for _ in range(100):
+            for _ in range(200):
                 await asyncio.sleep(0.05)
                 await pilot.pause()
                 if app.screen.query_one("#tasks", TaskList).row_count == 3:
