@@ -3,6 +3,51 @@
 All notable changes to this project are documented here. This fork (`oureyes/hermes-agenda`) is the
 sole publication source for the Agenda TUI (INC-003) and later increments.
 
+## [1.4.0] — INC-004: native Herdr plugin
+
+### Added
+- **Native Herdr plugin** (`adapters/herdr/`): `herdr-plugin.toml` manifest (id `agenda`,
+  `min_herdr_version = "0.8.0"` — the popup placement the quick capture needs, verified on
+  Herdr 0.9.5) plus a stdlib-only Python adapter. Herdr is only the host: every Agenda operation
+  goes through the canonical CLI and the existing standalone TUI; one core, one store,
+  HermesAlarms unchanged as the sole reminder scheduler. No second UI, no direct storage access,
+  no duplicated project resolution, no startup/event hooks (inert until invoked).
+- Actions: `panel` (global compact panel), `dashboard` (global full dashboard), `capture`
+  (quick-capture popup, project prefilled from the workspace context), `workspace` (compact panel
+  scoped to the workspace's project via the core's `--project` resolution), `close` (the plugin's
+  panes only), `doctor` (read-only diagnostics). Pane entrypoints exec `agenda tui …`.
+- Duplicate-safe open-or-focus: tracked pane liveness, verified recovery after pane moves/state
+  loss (title + foreground-process check), one pane per scope; adapter-only runtime state in
+  `HERDR_PLUGIN_STATE_DIR/panes.json` (atomic writes, no task data).
+- User config in `HERDR_PLUGIN_CONFIG_DIR/config.json` (`config.example.json`): cli_path,
+  global_project, panel/dashboard placement, split direction, popup size; validated, never
+  auto-created or overwritten. Example `plugin_action` keybindings documented (user opt-in; the
+  plugin never edits Herdr's global configuration).
+- Canonical CLI resolution mirrors the TUI chain plus the persistent launcher and the Hermes
+  install; the permanent Textual venv is prepended to PATH for TUI execs (the launcher convention).
+- Documentation: `docs/herdr.md` (install/update/uninstall fork-only, actions, scopes, keybindings,
+  config, diagnostics, limitations), `adapters/herdr/README.md`, `docs/herdr-smoke.md` (macOS smoke
+  evidence from the guarded named Herdr lab).
+- Tests: `tests/herdr/` — 63 unit/integration tests (fake Herdr executable with recorded argv, real
+  CLI against an explicit temporary `AGENDA_DIR`, pane-exec delegation, open-or-focus/close
+  lifecycle, manifest contract). Full suite: 275 tests with Textual, 232 + 2 module skips without.
+
+### Changed
+- Version bumped to 1.4.0 across plugin manifests and the core.
+- `docs/tui.md` §12–13: the INC-004 handoff now points at the shipped adapter.
+
+### Fixed
+- **TUI crash on filesystem-path project scopes** (found by the Herdr workspace smoke; the
+  preflight's parser-only `--project <path>` gap): the dashboard header rendered `[/tmp/…]` as
+  Rich markup (a closing tag) and raised `MarkupError`. Header/chips and the settings/form error
+  lines now render as literal `Text`; regression test covers full + compact layouts.
+- Herdr manifest commands are cwd-independent (`HERDR_PLUGIN_ROOT`), so `plugin pane open --cwd`
+  no longer breaks pane entrypoints.
+
+### Preserved (no regressions)
+- The TUI, core, CLI contract, JSON v2 storage, Hermes adapter and HermesAlarms are untouched;
+  all 214 pre-existing tests still pass. Textual stays optional.
+
 ## [1.3.0] — INC-003: Agenda Standalone TUI
 
 ### Added

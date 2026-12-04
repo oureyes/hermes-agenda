@@ -15,7 +15,7 @@ from typing import NamedTuple, Optional
 from zoneinfo import ZoneInfo
 
 OPEN_VERSION = 2
-VERSION = "1.3.0"  # core + CLI release version; the TUI checks it at startup
+VERSION = "1.4.0"  # core + CLI release version; the TUI checks it at startup
 SOFT_CAP = 15
 TEXT_MAX, CONTEXT_MAX = 120, 300  # chars per item; enforced on add/edit
 DESCRIPTION_MAX = 2000  # chars for the longer description field

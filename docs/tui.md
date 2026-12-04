@@ -374,7 +374,8 @@ is recorded in `docs/tui-smoke.md`.
 - Alarms (`remind_at`) can only be *set* inside Hermes; the TUI shows existing reminders and passes
   edits through with the core's note.
 - The native Herdr plugin, manifest, global shortcuts, automatic pane management and workspace
-  detection are **INC-004** — not implemented here. The TUI is merely *ready* to be hosted in a pane.
+  detection are **INC-004** — shipped in `adapters/herdr/` ([docs/herdr.md](herdr.md)); the TUI
+  itself is unchanged and remains usable standalone.
 - Archive filtering supports search + project (per FR-003-013); the open-state filters apply to open
   views. Date-window filters select on core-derived flags.
 - On macOS, Python's asyncio may print a benign `InvalidStateError` from subprocess transport cleanup
@@ -383,6 +384,9 @@ is recorded in `docs/tui-smoke.md`.
 ---
 
 ## 13. Technical handoff for INC-004 (native Herdr pane)
+
+**Status: implemented.** INC-004 shipped as `adapters/herdr/` — see [docs/herdr.md](herdr.md).
+The handoff below is kept as the design record of what INC-003 left ready for it.
 
 INC-003 deliberately stops at a standalone TUI. What INC-004 can build on:
 
@@ -399,4 +403,5 @@ INC-003 deliberately stops at a standalone TUI. What INC-004 can build on:
 - **Not done here (INC-004 scope):** `herdr-plugin.toml` manifest, native plugin registration, global
   shortcuts, automatic pane management, workspace detection.
 
-Do not proceed to INC-004 before the TUI is validated.
+Do not proceed to INC-004 before the TUI is validated. (Validated by `docs/tui-smoke.md` and the
+INC-004 preflight; INC-004 is now shipped.)

@@ -1,0 +1,9 @@
+{
+  "cli_path": "",
+  "global_project": "all",
+  "panel_placement": "split",
+  "dashboard_placement": "tab",
+  "split_direction": "right",
+  "capture_width": "70%",
+  "capture_height": "60%"
+}

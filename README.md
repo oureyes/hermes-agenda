@@ -27,6 +27,22 @@ concurrent-edit conflict handling, responsive/compact layout and persistent pref
 documented — with shortcuts, fork-only install/update/uninstall, limitations and the INC-004 handoff —
 in **[docs/tui.md](docs/tui.md)**. Release notes: [CHANGELOG.md](CHANGELOG.md).
 
+## Herdr plugin (INC-004)
+
+Agenda also ships a **native [Herdr](https://herdr.dev) plugin** (`adapters/herdr/`) that hosts the
+same standalone TUI in Herdr panes: a compact panel, a global dashboard, a quick-capture popup and
+a workspace-scoped list, with duplicate-safe open-or-focus, a `close` action and read-only
+`doctor` diagnostics. Herdr is only the host — one canonical CLI/core/store, HermesAlarms as the
+sole reminder scheduler, no second UI. Install from this fork only:
+
+```bash
+herdr plugin install oureyes/hermes-agenda/adapters/herdr --yes
+herdr plugin action invoke agenda.panel
+```
+
+Requires Herdr ≥ 0.8.0. Actions, scopes, example keybindings, configuration and
+install/update/uninstall: **[docs/herdr.md](docs/herdr.md)**.
+
 ## Install
 
 Paste this to your Hermes agent:

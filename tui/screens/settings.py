@@ -1,5 +1,6 @@
 """TUI settings (FR-003-032). Preferences live in their own file, separate from the task store;
 saving is explicit and atomic, and updates never rewrite this file."""
+from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -58,7 +59,7 @@ class SettingsScreen(ModalScreen):
             cfg.set("detail_visible", self.query_one("#s-detail", Checkbox).value)
             cfg.save()
         except (OSError, ValueError) as e:
-            self.query_one("#s-error", Static).update(f"could not save: {e}")
+            self.query_one("#s-error", Static).update(Text(f"could not save: {e}"))
             return
         self.dismiss(True)
 

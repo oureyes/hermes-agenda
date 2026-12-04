@@ -372,6 +372,25 @@ class SearchFilterTest(TuiTest):
             await self.settle(pilot)
             self.assertEqual(app.state.group_by, "priority")
 
+    async def test_filesystem_path_project_scope_renders(self):
+        # Regression (INC-004 Herdr workspace scoping): a path scope rendered as "[/tmp/…]" was
+        # parsed as Rich markup (a closing tag) and crashed the dashboard. Header and chips must
+        # render literally, in full and compact layouts.
+        import subprocess
+        repo = Path(self.tmp.name) / "wsrepo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        "git@github.com:example/wsrepo.git"], check=True, capture_output=True)
+        await self.client.call({"action": "add", "text": "repo task", "project": str(repo)})
+        for compact in (False, True):
+            app = self.make_app({"view": "all", "project": str(repo), "compact": compact})
+            async with app.run_test(size=(140, 40)) as pilot:
+                await self.settle(pilot)
+                header = app.screen.query_one("#header-counts", Static).render()
+                self.assertIn(str(repo), str(header))
+                self.assertEqual(app.screen.query_one("#tasks", TaskList).row_count, 1)
+
 
 class CaptureTest(TuiTest):
     async def test_capture_save_exits_zero(self):
@@ -480,7 +499,9 @@ class RefreshConflictTest(TuiTest):
     async def test_external_change_appears_and_selection_preserved(self):
         a = await self.add("first")
         await self.add("second")
-        self.config.set("refresh_interval", 0.05)
+        # 0.5s, not 0.05s: the poll worker is exclusive, so an interval shorter than a CLI
+        # subprocess cancels every in-flight poll and refresh starves on slow CI runners.
+        self.config.set("refresh_interval", 0.5)
         app = self.make_app({"view": "all"})
         async with app.run_test(size=(140, 40)) as pilot:
             await self.settle(pilot)
@@ -491,8 +512,13 @@ class RefreshConflictTest(TuiTest):
             selected = app.state.selected_id
             await self.client.call({"action": "add", "text": "external", "project": "personal"})
             import asyncio
-            await asyncio.sleep(0.3)
-            await self.settle(pilot)
+            # Wait for the refresh cycle to land (bounded): a fixed sleep flakes on slow CI
+            # runners where each CLI subprocess takes longer than the poll interval.
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                if app.screen.query_one("#tasks", TaskList).row_count == 3:
+                    break
             self.assertEqual(app.screen.query_one("#tasks", TaskList).row_count, 3)
             self.assertEqual(app.state.selected_id, selected)  # selection kept by id
 

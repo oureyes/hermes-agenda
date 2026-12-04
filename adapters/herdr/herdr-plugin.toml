@@ -1,0 +1,80 @@
+# Agenda — native Herdr plugin (INC-004).
+# Thin host adapter: every Agenda operation goes through the canonical Agenda CLI/TUI
+# (one core, one store, HermesAlarms as the sole reminder scheduler). No second UI.
+# Install from the fork only: herdr plugin install oureyes/hermes-agenda/adapters/herdr
+id = "agenda"
+name = "Agenda"
+version = "1.4.0"
+# popup placement (quick capture) requires Herdr >= 0.8.0; verified on 0.9.5.
+min_herdr_version = "0.8.0"
+description = "Agenda personal task manager: compact panel, global dashboard, quick-capture popup and workspace-scoped lists, hosted in Herdr panes on the existing standalone Agenda TUI."
+platforms = ["linux", "macos"]
+
+# Actions run detached; their report lands in `herdr plugin log list --plugin agenda`.
+# No startup or event hooks: the plugin is inert until an action is invoked.
+# Commands resolve agenda.py through HERDR_PLUGIN_ROOT (injected by Herdr) so they work even
+# when `plugin pane open --cwd` overrides the default plugin-root working directory.
+
+[[actions]]
+id = "panel"
+title = "Agenda: open or focus the compact panel"
+contexts = ["global", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action panel"]
+
+[[actions]]
+id = "dashboard"
+title = "Agenda: open or focus the global dashboard"
+contexts = ["global", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action dashboard"]
+
+[[actions]]
+id = "capture"
+title = "Agenda: quick capture (popup)"
+contexts = ["global", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action capture"]
+
+[[actions]]
+id = "workspace"
+title = "Agenda: open or focus this workspace's list"
+contexts = ["global", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action workspace"]
+
+[[actions]]
+id = "close"
+title = "Agenda: close the plugin's panes"
+contexts = ["global", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action close"]
+
+[[actions]]
+id = "doctor"
+title = "Agenda: diagnostics (read-only)"
+contexts = ["global", "workspace"]
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" action doctor"]
+
+# Pane entrypoints exec the canonical `agenda tui`; the TUI owns the terminal.
+
+[[panes]]
+id = "panel"
+title = "Agenda"
+placement = "split"
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane panel"]
+
+[[panes]]
+id = "dashboard"
+title = "Agenda dashboard"
+placement = "tab"
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane dashboard"]
+
+[[panes]]
+id = "capture"
+title = "Agenda capture"
+placement = "popup"
+width = "70%"
+height = "60%"
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane capture"]
+
+[[panes]]
+id = "workspace"
+title = "Agenda (workspace)"
+placement = "split"
+command = ["sh", "-c", "exec python3 \"${HERDR_PLUGIN_ROOT:-.}/agenda.py\" pane workspace"]

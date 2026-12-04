@@ -120,14 +120,21 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
     async def test_live_refresh_external_change(self):
         import asyncio
         await self.client.call({"action": "add", "text": "initial", "project": "personal"})
-        self.config.set("refresh_interval", 0.05)
+        # 0.5s, not 0.05s: the poll worker is exclusive, so an interval shorter than a CLI
+        # subprocess cancels every in-flight poll and refresh starves on slow CI runners.
+        self.config.set("refresh_interval", 0.5)
         app = self.app()
         async with app.run_test(size=(140, 40)) as pilot:
             await self.settle(pilot)
             self.assertEqual(app.screen.query_one("#tasks", TaskList).row_count, 1)
             await self.client.call({"action": "add", "text": "external via cli", "project": "personal"})
-            await asyncio.sleep(0.3)
-            await self.settle(pilot)
+            # Wait for the refresh cycle to land (bounded): a fixed sleep flakes on slow CI
+            # runners where each CLI subprocess takes longer than the poll interval.
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                if app.screen.query_one("#tasks", TaskList).row_count == 2:
+                    break
             self.assertEqual(app.screen.query_one("#tasks", TaskList).row_count, 2)
 
     async def test_legacy_store_migrates_and_tui_reads(self):
