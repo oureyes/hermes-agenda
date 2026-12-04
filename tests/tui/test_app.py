@@ -510,8 +510,13 @@ class RefreshConflictTest(TuiTest):
             selected = app.state.selected_id
             await self.client.call({"action": "add", "text": "external", "project": "personal"})
             import asyncio
-            await asyncio.sleep(0.3)
-            await self.settle(pilot)
+            # Wait for the refresh cycle to land (bounded): a fixed sleep flakes on slow CI
+            # runners where each CLI subprocess takes longer than the poll interval.
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                if app.screen.query_one("#tasks", TaskList).row_count == 3:
+                    break
             self.assertEqual(app.screen.query_one("#tasks", TaskList).row_count, 3)
             self.assertEqual(app.state.selected_id, selected)  # selection kept by id
 
